@@ -205,7 +205,7 @@ stops after each step for a summary.
 | C3 | Read tools: `search_orders`, `get_order`, `explain_price`, `list_reservations`, `get_sales_report`, with annotations and role metadata | Sonnet | Unit test per tool through the in-memory client with mocked DeskAPI; pagination and compaction tested |
 | C4 | Write tools: `refund_order` (preview/confirm, amount match, reason rule, idempotency key, session limit), `resend_receipt`, `create_promo_code` | Opus | Tests: no write without confirm, mismatch → new preview, replay, limit hit, 403/409/429 mapped |
 | C5 | Resources (`orders/{id}`, `policies/refunds`, `templates/*`) and prompts (2–3) | Sonnet | Listed and read through the client; templates contain no customer data |
-| C6 | Roles and HTTP: `/me` role cache, per-role tool list, hidden-tool call refused, Streamable HTTP transport, MCP token registry + `tokens add`, Origin check, `${…}` guard | Opus | Tests per role (analyst sees no `refund_order`, and calling it is refused), bad/missing bearer → 401, no token passthrough |
+| C6 | Roles and HTTP: `/me` role cache, per-role tool list, hidden-tool call refused, Streamable HTTP transport, MCP token registry + `tokens add`, Origin check, `${…}` guard | Opus | Tests per role (analyst sees no `refund_order`, and calling it is refused), bad/missing bearer → 401, no token passthrough; `user_key` and `get_client` come from the same per-request context (see §6 item 10) |
 | C7 | Docker (Dockerfile, compose on DeskAPI's network) and integration tests with the real SDK client over stdio and HTTP against a running, seeded DeskAPI. The tests create their own order, pay it, refund it, and check the audit row `source=mcp` and the injection end-to-end | Opus | `make test-integration` green on both transports |
 | C8 | Token-size report, `docs/SECURITY.md`, README, `.mcp.json` + `ask` rules in DeskAPI, MCP Inspector check with screenshots (needs you for the browser part), GitHub repo `deskapi-mcp` | Sonnet | Report committed; `claude mcp list` shows `deskapi` from the project scope; screenshots in `docs/inspector/` |
 | C9 | *(optional)* OAuth via Keycloak in Docker | Opus | Only if time remains after C8 |
@@ -299,7 +299,12 @@ stops after each step for a summary.
     `ToolError` with `code`, `status`, `maybe_applied`). `promo_code_exists` warns that an
     earlier failed or timed-out create probably succeeded. `resend_receipt`: no confirm.
     `create_promo_code` refuses non-managers early from the cached `/me` role (before the
-    preview); DeskAPI's 403 stays the real guard.
+    preview); DeskAPI's 403 stays the real guard. The early refusal drops that user's cache entry (a just-promoted
+    manager is not refused for the TTL), and every write tool goes through
+    `identity.invalidating_call`, which drops it on any DeskAPI 401/403. **C6 must derive
+    `user_key` and `get_client` (the token) from the same per-request context**, or key the
+    cache by a token fingerprint, so one user's cached id/role (idempotency key, rate limit,
+    role check) is never paired with another user's token.
     `create_promo_code`: validated locally with DeskAPI's limits (code ASCII → strip →
     upper → `^[A-Z0-9_-]{3,32}$`; percent_bp 1..10000, amount 1..100,000,000, min order
     0..100,000,000, max_uses 1..1,000,000, strict ints; times ISO 8601 with a timezone in

@@ -377,3 +377,71 @@ async def test_promo_limits_accepted(server):
     r = await call(server, "create_promo_code", args)
     assert not r.is_error, r.content[0].text
     assert route.called
+
+
+# --- /me cache invalidation -----------------------------------------------------------------
+
+
+def me_json(role):
+    return {"id": 3, "role": role, "email": "x@example.com", "full_name": "X"}
+
+
+@respx.mock
+async def test_early_promo_refusal_invalidates_cached_role(settings):
+    """A just-promoted manager is not refused for the cache TTL: the refusal drops the entry."""
+    me = respx.get(f"{API}/me")
+    me.side_effect = [
+        httpx.Response(200, json=me_json("support")),
+        httpx.Response(200, json=me_json("manager")),
+    ]
+    server = create_server(settings)
+    async with Client(server) as c:
+        r1 = await c.call_tool("create_promo_code", GOOD)
+        r2 = await c.call_tool("create_promo_code", GOOD)
+    assert r1.is_error and "only managers" in r1.content[0].text.lower()
+    assert not r2.is_error and r2.structured_content["preview"] is True
+    assert me.call_count == 2
+
+
+@respx.mock
+@pytest.mark.parametrize("status", [401, 403])
+@pytest.mark.parametrize(
+    ("tool", "args", "method", "path"),
+    [
+        ("create_promo_code", {**GOOD, "confirm": True}, "POST", "/promo-codes"),
+        ("resend_receipt", {"order_id": 11}, "POST", "/orders/11/receipt/resend"),
+        (
+            "refund_order",
+            {"order_id": 11, "reason": "Damaged mug"},
+            "POST",
+            "/orders/11/refunds",
+        ),
+    ],
+    ids=["promo", "receipt", "refund"],
+)
+async def test_auth_refusal_on_write_invalidates_me(settings, status, tool, args, method, path):
+    me = respx.get(f"{API}/me").respond(200, json=me_json("manager"))
+    code = "unauthorized" if status == 401 else "forbidden"
+    respx.route(method=method, url=f"{API}{path}").mock(return_value=err(status, code))
+    server = create_server(settings)
+    async with Client(server) as c:
+        await c.call_tool("whoami", {})  # whoami does not use the cache
+        r1 = await c.call_tool(tool, args)
+        r2 = await c.call_tool(tool, args)
+    assert r1.is_error and r2.is_error
+    calls_via_cache = me.call_count - 1  # minus whoami
+    if tool == "resend_receipt":
+        assert calls_via_cache == 0  # never needed /me; invalidation is harmless
+    else:
+        assert calls_via_cache == 2  # refetched after the 401/403
+
+
+@respx.mock
+async def test_other_errors_keep_cache(settings):
+    me = respx.get(f"{API}/me").respond(200, json=me_json("manager"))
+    respx.post(PROMOS).mock(return_value=err(409, "promo_code_exists", {"code": "SAVE10"}))
+    server = create_server(settings)
+    async with Client(server) as c:
+        await c.call_tool("create_promo_code", {**GOOD, "confirm": True})
+        await c.call_tool("create_promo_code", {**GOOD, "confirm": True})
+    assert me.call_count == 1

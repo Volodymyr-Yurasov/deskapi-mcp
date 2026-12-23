@@ -9,7 +9,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from deskapi_mcp.client import DeskAPIClient
 from deskapi_mcp.config import Settings
-from deskapi_mcp.identity import make_current_user
+from deskapi_mcp.identity import invalidating_call, make_current_user
 from deskapi_mcp.limits import MeCache, RefundRateLimiter
 from deskapi_mcp.tools import orders, promo_codes, receipts, refunds, reports, reservations
 from deskapi_mcp.tools._common import make_call, read_only
@@ -73,8 +73,10 @@ def create_server(
 
     current_user = make_current_user(call, cache, user_key)
 
-    for module in (orders, reservations, reports, receipts):
+    for module in (orders, reservations, reports):
         module.register(mcp, call)
-    promo_codes.register(mcp, call, current_user=current_user)
-    refunds.register(mcp, call, limiter=limiter, current_user=current_user)
+    write_call = invalidating_call(call, current_user)
+    receipts.register(mcp, write_call)
+    promo_codes.register(mcp, write_call, current_user=current_user)
+    refunds.register(mcp, write_call, limiter=limiter, current_user=current_user)
     return mcp
