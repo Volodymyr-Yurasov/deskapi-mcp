@@ -9,6 +9,7 @@ import pytest
 import respx
 from mcp import Client
 
+from deskapi_mcp.identity import STDIO_IDENTITY, identity_scope
 from deskapi_mcp.limits import RefundRateLimiter
 from deskapi_mcp.server import create_server
 from deskapi_mcp.tools.refunds import idempotency_key, normalise_items
@@ -127,6 +128,11 @@ def me():
         yield mock, route
 
 
+def only_me_called(mock):
+    """The role filter (C6) reads the cached `/me` before any tool runs; nothing else ran."""
+    return all(c.request.url.path == "/api/v1/me" for c in mock.calls)
+
+
 def install(mock, fake):
     return mock.post(REFUNDS).mock(side_effect=fake)
 
@@ -233,7 +239,7 @@ async def test_bad_items_rejected_before_http(server, me, items):
     install(mock, fake)
     r = await call(server, "refund_order", {**ARGS, "items": items})
     assert r.is_error
-    assert fake.dry == [] and fake.real == [] and not me_route.called
+    assert fake.dry == [] and fake.real == [] and only_me_called(mock)
 
 
 async def test_fifty_items_allowed(server, me):
@@ -251,7 +257,7 @@ async def test_bad_reason_rejected_before_http(server, me, reason):
     install(mock, fake)
     r = await call(server, "refund_order", {**ARGS, "reason": reason})
     assert r.is_error
-    assert fake.dry == [] and not me_route.called
+    assert fake.dry == [] and only_me_called(mock)
 
 
 @pytest.mark.parametrize("bad", [{"order_id": 0}, {"order_id": "11"}, {"confirm": "true"}])
@@ -260,7 +266,7 @@ async def test_bad_scalars_rejected_before_http(server, me, bad):
     fake = FakeRefunds()
     install(mock, fake)
     r = await call(server, "refund_order", {**ARGS, **bad})
-    assert r.is_error and fake.dry == [] and not me_route.called
+    assert r.is_error and fake.dry == [] and only_me_called(mock)
 
 
 # --- confirm --------------------------------------------------------------------------------
@@ -273,7 +279,7 @@ async def test_confirm_without_amount_is_error_without_http(server, me):
     r = await call(server, "refund_order", {**ARGS, "confirm": True})
     assert r.is_error
     assert "confirm_amount_cents" in r.content[0].text
-    assert fake.dry == [] and fake.real == [] and not me_route.called
+    assert fake.dry == [] and fake.real == [] and only_me_called(mock)
 
 
 async def test_confirm_amount_mismatch_no_real_call_new_preview(server, me, limiter):
@@ -756,7 +762,7 @@ async def test_cancel_during_real_call_keeps_slot(settings, limiter, me):
     mock, _ = me
     install(mock, FakeRefunds(real_response=asyncio.CancelledError()))
     fn = direct_tool(settings, limiter)
-    with pytest.raises(asyncio.CancelledError):
+    with pytest.raises(asyncio.CancelledError), identity_scope(STDIO_IDENTITY):
         await fn(
             order_id=11, reason="Damaged mug", items=[501], confirm=True, confirm_amount_cents=1500
         )
@@ -778,14 +784,14 @@ async def test_failure_during_confirm_dry_run_takes_no_slot(settings, limiter, m
     from mcp.server.mcpserver.exceptions import ToolError
 
     expected = asyncio.CancelledError if isinstance(exc, asyncio.CancelledError) else ToolError
-    with pytest.raises(expected):
+    with pytest.raises(expected), identity_scope(STDIO_IDENTITY):
         await fn(
             order_id=11, reason="Damaged mug", items=[501], confirm=True, confirm_amount_cents=1500
         )
     assert limiter.used(7) == 0 and fake.real == []
 
 
-async def test_description_says_approval_authorises(server):
+async def test_description_says_approval_authorises(server, me):
     async with Client(server) as c:
         tools = {t.name: t for t in (await c.list_tools()).tools}
     desc = tools["refund_order"].description

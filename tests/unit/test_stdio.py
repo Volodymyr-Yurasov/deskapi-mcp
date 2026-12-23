@@ -7,6 +7,7 @@ import sys
 import pytest
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters
+from mcp.shared.exceptions import MCPError
 
 from .conftest import FAKE_TOKEN
 
@@ -17,16 +18,20 @@ def _params(env_extra: dict[str, str]) -> StdioServerParameters:
     return StdioServerParameters(command=sys.executable, args=["-m", "deskapi_mcp"], env=env_extra)
 
 
-async def test_stdio_lists_whoami_and_reports_unreachable():
+async def test_stdio_unreachable_deskapi_lists_nothing_and_reports_it():
+    """The list depends on the role from `/me`: without it the server gives a clear error,
+    never an unfiltered list."""
     params = _params({"DESKAPI_URL": "http://127.0.0.1:1", "DESKAPI_TOKEN": FAKE_TOKEN})
     async with Client(params) as c:
-        tools = (await c.list_tools()).tools
-        assert "whoami" in [t.name for t in tools]
+        with pytest.raises(MCPError) as exc:
+            await c.list_tools()
         r = await c.call_tool("whoami", {})
+    assert "Could not check your DeskAPI role" in str(exc.value)
+    assert "unreachable" in str(exc.value)
     assert r.is_error
     text = r.content[0].text
     assert "unreachable" in text
-    assert FAKE_TOKEN not in text
+    assert FAKE_TOKEN not in text and FAKE_TOKEN not in str(exc.value)
 
 
 def _run_cli(env_extra: dict[str, str]) -> subprocess.CompletedProcess[bytes]:

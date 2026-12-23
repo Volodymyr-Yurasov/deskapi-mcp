@@ -9,7 +9,7 @@ from mcp import Client
 from deskapi_mcp.roles import ALL_ROLES, TOOL_ROLES
 from deskapi_mcp.server import create_server
 
-from .conftest import BASE_URL, FAKE_TOKEN
+from .conftest import BASE_URL, FAKE_TOKEN, seeded_me_cache
 
 API = f"{BASE_URL}/api/v1"
 TOOLS = {
@@ -128,7 +128,7 @@ def err(status, code, message="m", **extra):
 
 @pytest.fixture
 def server(settings):
-    return create_server(settings)
+    return create_server(settings, me_cache=seeded_me_cache("manager"))
 
 
 async def call(server, name, args=None):
@@ -609,6 +609,7 @@ def test_write_annotations():
 
 
 async def test_make_call_resolves_client_per_call():
+    from deskapi_mcp.identity import STDIO_IDENTITY
     from deskapi_mcp.tools._common import make_call
 
     seen = []
@@ -621,7 +622,7 @@ async def test_make_call_resolves_client_per_call():
             return (self.n, method, path)
 
     clients = iter([Fake(1), Fake(2)])
-    c = make_call(lambda: seen.append(1) or next(clients))
+    c = make_call(lambda: seen.append(1) or next(clients), lambda: STDIO_IDENTITY)
     assert await c("GET", "/a") == (1, "GET", "/a")
     assert await c("GET", "/b") == (2, "GET", "/b")
     assert len(seen) == 2

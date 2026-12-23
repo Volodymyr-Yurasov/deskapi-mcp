@@ -1,6 +1,6 @@
-"""Which DeskAPI roles may use each tool (DeskAPI PLAN §3 matrix). Metadata only: the
-per-role tool filter and the refusal of hidden tools come in C6; DeskAPI's own 403 is the
-real guard."""
+"""Which DeskAPI roles may use each tool, resource and prompt (DeskAPI PLAN §3 matrix).
+`access.RoleFilter` hides and refuses by these maps; a name missing here is hidden from
+everyone and refused. DeskAPI's own 403 is the real guard."""
 
 from typing import Final
 
@@ -23,7 +23,7 @@ def roles_for(tool: str) -> frozenset[str]:
     return TOOL_ROLES[tool]
 
 
-# Resources and prompts (C5). Metadata for the C6 filter, like TOOL_ROLES.
+# Resources and prompts (C5), filtered like TOOL_ROLES.
 RESOURCE_ROLES: Final[dict[str, frozenset[str]]] = {
     "deskapi://orders/{order_id}": ALL_ROLES,
     "deskapi://policies/refunds": ALL_ROLES,

@@ -11,7 +11,7 @@ from deskapi_mcp import resources
 from deskapi_mcp.roles import PROMPT_ROLES, RESOURCE_ROLES
 from deskapi_mcp.server import create_server
 
-from .conftest import BASE_URL
+from .conftest import BASE_URL, seeded_me_cache
 from .test_read_tools import HISTORY, ORDER
 
 API = f"{BASE_URL}/api/v1"
@@ -37,7 +37,7 @@ NAMES = [
 
 @pytest.fixture
 def server(settings):
-    return create_server(settings)
+    return create_server(settings, me_cache=seeded_me_cache("manager"))
 
 
 async def read(server, uri):

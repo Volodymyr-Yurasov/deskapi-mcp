@@ -10,9 +10,15 @@ def test_default_transport_is_stdio():
     assert build_parser().parse_args([]).transport == "stdio"
 
 
-def test_http_not_yet_supported():
+def test_http_transport_and_bind_options():
+    args = build_parser().parse_args(["--transport", "http", "--host", "0.0.0.0", "--port", "9"])
+    assert (args.transport, args.host, args.port) == ("http", "0.0.0.0", 9)
+
+
+@pytest.mark.parametrize("port", ["0", "65536", "x"])
+def test_bad_port_rejected(port):
     with pytest.raises(SystemExit):
-        build_parser().parse_args(["--transport", "http"])
+        build_parser().parse_args(["--transport", "http", "--port", port])
 
 
 def test_startup_error_goes_to_stderr_exit_2(monkeypatch, capsys):

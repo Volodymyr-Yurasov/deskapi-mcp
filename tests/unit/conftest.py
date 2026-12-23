@@ -15,3 +15,13 @@ def settings():
     from deskapi_mcp.config import Settings
 
     return Settings(DESKAPI_URL=BASE_URL, DESKAPI_TOKEN=FAKE_TOKEN)
+
+
+def seeded_me_cache(role: str = "manager", user_id: int = 3, key: str = "stdio"):
+    """A `MeCache` that already holds the acting user, so tests need no `/me` route."""
+    from deskapi_mcp.identity import CurrentUser
+    from deskapi_mcp.limits import MeCache
+
+    cache = MeCache()
+    cache.put(key, CurrentUser(id=user_id, role=role, email="x@example.com", full_name="X"))
+    return cache

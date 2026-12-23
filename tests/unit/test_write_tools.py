@@ -266,7 +266,9 @@ async def test_promo_refused_early_for_non_manager(settings, role, confirm):
     server = create_server(settings, me_cache=await seeded_cache(role))
     route = respx.post(PROMOS)
     r = await call(server, "create_promo_code", {**GOOD, "confirm": confirm})
-    assert r.is_error and "only managers can create promo codes" in r.content[0].text.lower()
+    text = r.content[0].text
+    assert r.is_error and f"role '{role}' may not use the tool 'create_promo_code'" in text
+    assert "needs the manager role" in text
     assert not route.called
 
 
@@ -287,7 +289,7 @@ async def test_promo_role_from_me(settings):
     )
     server = create_server(settings)
     r = await call(server, "create_promo_code", GOOD)
-    assert r.is_error and "only managers" in r.content[0].text.lower() and me.called
+    assert r.is_error and "may not use the tool" in r.content[0].text and me.called
 
 
 @respx.mock
@@ -398,7 +400,7 @@ async def test_early_promo_refusal_invalidates_cached_role(settings):
     async with Client(server) as c:
         r1 = await c.call_tool("create_promo_code", GOOD)
         r2 = await c.call_tool("create_promo_code", GOOD)
-    assert r1.is_error and "only managers" in r1.content[0].text.lower()
+    assert r1.is_error and "may not use the tool" in r1.content[0].text
     assert not r2.is_error and r2.structured_content["preview"] is True
     assert me.call_count == 2
 

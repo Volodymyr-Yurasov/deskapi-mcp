@@ -155,6 +155,10 @@ class DeskAPIClient:
         if token is not None and not TOKEN_RE.fullmatch(bearer):
             # Programming error: never sent, never echoed.
             raise ValueError("per-call token has an invalid format")
+        if not bearer:
+            # HTTP mode has no default token: a call without the mapped user's token is a
+            # bug and must not go out unauthenticated or with someone else's token.
+            raise ValueError("no DeskAPI token for this request")
         request_id = f"mcp-{uuid.uuid4().hex}"
         send_headers = {
             k: v for k, v in (headers or {}).items() if k.lower() not in _RESERVED_HEADERS

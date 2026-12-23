@@ -8,14 +8,29 @@ import ipaddress
 import os
 import re
 from collections.abc import Mapping
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import Field, SecretStr, ValidationError, field_validator
+from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 TOKEN_RE = re.compile(r"dk_[A-Za-z0-9_-]{43}")
 DEFAULT_URL = "http://127.0.0.1:8010"
+DEFAULT_TOKENS_FILE = ".local/mcp_tokens.json"  # git-ignored
+Transport = Literal["stdio", "http"]
+
+_HOST_PART = r"(?:\[[0-9a-f:.]+\]|[a-z0-9.-]+)"
+_PORT_PART = r"(?::(?:[0-9]{1,5}|\*))?"
+_ORIGIN_RE = re.compile(rf"https?://{_HOST_PART}{_PORT_PART}", re.ASCII)
+_HOST_RE = re.compile(rf"{_HOST_PART}{_PORT_PART}", re.ASCII)
+_BIND_RE = re.compile(r"[A-Za-z0-9.:-]{1,253}|\[[0-9A-Fa-f:.]{2,45}\]", re.ASCII)
+
+
+def _split_list(value: Any) -> Any:
+    if isinstance(value, str):
+        return tuple(part.strip().lower() for part in value.split(",") if part.strip())
+    return value
 
 
 class ConfigError(Exception):
@@ -35,6 +50,58 @@ class Settings(BaseSettings):
     )
     # Real (non-dry-run, non-replay) refunds per DeskAPI user per rolling 10 minutes.
     refund_rate_limit: int = Field(5, ge=1, le=1000, validation_alias="MCP_REFUND_RATE_LIMIT")
+    # Set by `load_settings(transport=...)` from the CLI flag, not by the user.
+    transport: Transport = Field("stdio", validation_alias="MCP_TRANSPORT")
+    # Streamable HTTP transport (C6). DESKAPI_TOKEN is not used there: every request carries
+    # the mapped user's own DeskAPI token from the registry.
+    mcp_host: str = Field("127.0.0.1", validation_alias="MCP_HOST")
+    mcp_port: int = Field(8765, ge=1, le=65535, validation_alias="MCP_PORT")
+    mcp_tokens_file: str = Field(DEFAULT_TOKENS_FILE, validation_alias="MCP_TOKENS_FILE")
+    # Added to the loopback defaults (http://localhost:*, http://127.0.0.1:*, http://[::1]:*).
+    mcp_allowed_origins: tuple[str, ...] = Field((), validation_alias="MCP_ALLOWED_ORIGINS")
+    # Added to the loopback Host defaults (localhost:*, 127.0.0.1:*, [::1]:*).
+    mcp_allowed_hosts: tuple[str, ...] = Field((), validation_alias="MCP_ALLOWED_HOSTS")
+
+    @field_validator("mcp_host")
+    @classmethod
+    def _check_host(cls, v: str) -> str:
+        v = v.strip()
+        if not _BIND_RE.fullmatch(v):
+            raise ValueError("MCP_HOST must be a host name or IP address such as 127.0.0.1")
+        return v
+
+    @field_validator("mcp_tokens_file")
+    @classmethod
+    def _check_tokens_file(cls, v: str) -> str:
+        v = v.strip()
+        if not v or "\x00" in v:
+            raise ValueError("MCP_TOKENS_FILE must be a file path")
+        return v
+
+    @field_validator("mcp_allowed_origins", mode="before")
+    @classmethod
+    def _split_origins(cls, v: Any) -> Any:
+        values = _split_list(v)
+        for item in values:
+            if not isinstance(item, str) or not _ORIGIN_RE.fullmatch(item):
+                raise ValueError(
+                    "MCP_ALLOWED_ORIGINS must be a comma-separated list of origins such as "
+                    "https://app.example.com or http://localhost:* (scheme://host[:port|:*], "
+                    "no path)"
+                )
+        return values
+
+    @field_validator("mcp_allowed_hosts", mode="before")
+    @classmethod
+    def _split_hosts(cls, v: Any) -> Any:
+        values = _split_list(v)
+        for item in values:
+            if not isinstance(item, str) or not _HOST_RE.fullmatch(item):
+                raise ValueError(
+                    "MCP_ALLOWED_HOSTS must be a comma-separated list of Host values such as "
+                    "deskapi-mcp:8765 or mcp.example.com:* (host[:port|:*])"
+                )
+        return values
 
     @field_validator("deskapi_url")
     @classmethod
@@ -63,9 +130,7 @@ class Settings(BaseSettings):
     def _check_token(cls, v: SecretStr) -> SecretStr:
         raw = v.get_secret_value().strip()
         if not raw:
-            raise ValueError(
-                "DESKAPI_TOKEN is not set. Export a DeskAPI API token (dk_...) before starting."
-            )
+            return SecretStr("")  # required for stdio: checked in `_require_token`
         if raw.startswith("${"):
             raise ValueError(
                 "DESKAPI_TOKEN contains an unexpanded variable (starts with '${'). "
@@ -76,11 +141,30 @@ class Settings(BaseSettings):
             raise ValueError("DESKAPI_TOKEN has the wrong format: expected 'dk_' + 43 characters.")
         return SecretStr(raw)
 
+    @model_validator(mode="after")
+    def _require_token(self) -> "Settings":
+        if self.transport == "http":
+            # Never used over HTTP (no fallback to an operator token): always empty.
+            self.deskapi_token = SecretStr("")
+        elif not self.deskapi_token.get_secret_value():
+            raise ValueError(
+                "DESKAPI_TOKEN is not set. Export a DeskAPI API token (dk_...) before starting."
+            )
+        return self
 
-def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
-    """Build `Settings` from `environ` (default: `os.environ`), or raise `ConfigError`."""
+
+def load_settings(
+    environ: Mapping[str, str] | None = None, *, transport: Transport = "stdio"
+) -> Settings:
+    """Build `Settings` from `environ` (default: `os.environ`), or raise `ConfigError`.
+
+    With `transport="http"` (also used by `deskapi-mcp tokens`) `DESKAPI_TOKEN` is not
+    required and is dropped: each HTTP request uses its mapped user's own DeskAPI token."""
     env = os.environ if environ is None else environ
     values = {k: v for k, v in env.items() if k.startswith(("DESKAPI_", "MCP_"))}
+    if transport == "http":
+        values.pop("DESKAPI_TOKEN", None)
+    values["MCP_TRANSPORT"] = transport
     try:
         return Settings.model_validate(values)
     except ValidationError as exc:

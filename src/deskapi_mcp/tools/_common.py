@@ -10,6 +10,7 @@ from mcp_types import ToolAnnotations
 
 from deskapi_mcp.client import DeskAPIClient, DeskAPIError, DeskAPIUnavailableError
 from deskapi_mcp.errors import to_tool_error
+from deskapi_mcp.request_identity import RequestIdentity, current_identity
 
 Call = Callable[..., Awaitable[Any]]
 
@@ -44,14 +45,19 @@ def write_annotations(title: str, *, destructive: bool, idempotent: bool) -> Too
     )
 
 
-def make_call(get_client: Callable[[], DeskAPIClient]) -> Call:
-    """The choke point: every tool reaches DeskAPI through this. `get_client` is resolved on
-    every call (C6 can return a per-request client). Client failures become `ToolError`
-    (isError result) with the texts from `errors.py`."""
+def make_call(
+    get_client: Callable[[], DeskAPIClient],
+    get_identity: Callable[[], RequestIdentity] = current_identity,
+) -> Call:
+    """The choke point: every tool reaches DeskAPI through this. `get_client` and the
+    request's identity are resolved on every call; the identity's DeskAPI token (the mapped
+    user's own over HTTP, `None` = `DESKAPI_TOKEN` on stdio) is sent with the request.
+    Client failures become `ToolError` (isError result) with the texts from `errors.py`."""
 
     async def call(method: str, path: str, **kwargs: Any) -> Any:
+        token = get_identity().deskapi_token
         try:
-            return await get_client().request(method, path, **kwargs)
+            return await get_client().request(method, path, token=token, **kwargs)
         except (DeskAPIError, DeskAPIUnavailableError) as exc:
             raise to_tool_error(exc) from None
 

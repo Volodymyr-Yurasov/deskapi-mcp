@@ -65,14 +65,28 @@ A bare list of ids is accepted too and means "every remaining unit of these line
 
 `analyst` does not see `refund_order`, `resend_receipt` or `create_promo_code`, and `support`
 does not see `create_promo_code` or `get_sales_report`. The visible list is computed per
-session from `GET /me` and the permission matrix in DeskAPI's PLAN §3.
+request from the caller's `GET /me` role (cached 60 s per MCP token) and `roles.py`
+(`TOOL_ROLES`, `RESOURCE_ROLES`, `PROMPT_ROLES`, which mirror DeskAPI's PLAN §3 matrix).
+Prompts follow the tools they need (`investigate_double_charge`: support/manager,
+`weekly_manager_report`: analyst/manager); all resources are open to every role.
 
 - Why hide: the model cannot be talked into calling a tool it does not have (prompt
   injection), and hidden tools cost no context tokens.
 - Why that is not enough: hiding is only a convenience. A hidden tool called by name still
-  returns a clear `forbidden` error without calling the API. Even if the filter had a bug,
-  DeskAPI's own 403 (and its `refund.denied` audit row) is the real boundary. A test calls
-  `refund_order` with an analyst token directly and checks both layers.
+  returns a clear refusal ("The DeskAPI role 'analyst' may not use the tool 'refund_order';
+  it needs the manager or support role…", `isError`) without any DeskAPI call other than
+  `/me`; a hidden resource or prompt gives JSON-RPC -32602 with the same text. Names
+  `roles.py` does not know are refused as unknown (fail closed). Even if the filter had a
+  bug, DeskAPI's own 403 (and its `refund.denied` audit row) is the real boundary: tests call
+  `refund_order` with a stale "support" role cached for an analyst token, and the tool
+  function directly with no middleware at all, and check that DeskAPI's 403 is mapped.
+- If `/me` fails while listing, the list request fails with a clear error (-32603, "Could not
+  check your DeskAPI role, so nothing is listed. …"), never an unfiltered list. An unknown
+  role sees nothing.
+- Role changes in DeskAPI show up when the cache entry expires (≤ 60 s), at once after any
+  refusal (it drops the entry) or after a DeskAPI 401/403 on a write tool. No
+  `notifications/tools/list_changed` is sent (stateless HTTP, one user on stdio). List
+  results carry the SEP-2549 hint `ttlMs: 0, cacheScope: "private"`.
 
 ### 3.2 Destructive flow (`refund_order`)
 
@@ -145,17 +159,36 @@ cover each code.
 
 - **stdio** (`deskapi-mcp` or `deskapi-mcp --transport stdio`): `DESKAPI_URL` and
   `DESKAPI_TOKEN` come from the environment. A missing token, or one still reading `${…}`, is
-  a clear startup error. Logs go to stderr only.
-- **Streamable HTTP** (`--transport http`, in Docker): stateless and JSON responses.
-  `Origin` is validated, and the server binds 127.0.0.1 unless `MCP_HOST` says otherwise.
-  Authentication is a bearer token **issued by the MCP server** (`mcp_…`). Its sha256 hash is
-  stored in a git-ignored `MCP_TOKENS_FILE` and maps to one DeskAPI user. The server calls
-  DeskAPI with that user's own dedicated DeskAPI token (created with
-  `make create-token NAME=mcp`). The client's token is never passed through to DeskAPI (MCP
+  a clear startup error. Logs go to stderr only. Role filtering applies here too.
+- **Streamable HTTP** (`deskapi-mcp --transport http [--host] [--port]`, `MCP_HOST` default
+  127.0.0.1, `MCP_PORT` default 8765): `POST /mcp`, stateless, JSON responses (no SSE, no
+  session id); `GET /healthz` without auth (no DeskAPI call). Host and `Origin` are checked
+  by the SDK's DNS-rebinding protection, which we always switch on (the SDK would turn it
+  off for a non-loopback bind): loopback values plus `MCP_ALLOWED_HOSTS` /
+  `MCP_ALLOWED_ORIGINS`. A request without `Origin` (non-browser clients) passes; an
+  unlisted `Origin` gets 403, an unlisted `Host` 421. Bearer auth runs first, so a request
+  with neither a valid token nor a valid Origin gets 401.
+- **Authentication** is a bearer token **issued by the MCP server**: `mcp_` +
+  `secrets.token_urlsafe(32)` (43 characters). The registry `MCP_TOKENS_FILE` (default
+  `.local/mcp_tokens.json`, git-ignored) is JSON `{version: 1, tokens: [{id, name,
+  token_sha256, deskapi_token, created_at, revoked_at}]}`, written atomically (0600 temp
+  file, fsync, rename; a lock file serialises writers). It stores the MCP token only as
+  sha256, and the user's own DeskAPI token (created with `make create-token`), which the
+  server needs to call DeskAPI as that user. The server refuses to start if the file is
+  missing, invalid, a symlink, or accessible by group/others. The SDK's
+  `BearerAuthBackend`/`RequireAuthMiddleware` run our `RegistryTokenVerifier` (format check,
+  sha256 lookup, `hmac.compare_digest`, revoked → refused); every failure is the same 401
+  with `WWW-Authenticate: Bearer …` and `{"error": "invalid_token", …}`. `AuthSettings` has
+  no `resource_server_url`, so no OAuth metadata is served. The registry is re-read when its
+  inode/size/mtime/mode changes (one `stat` per request), so `tokens revoke` works on the
+  next request without a restart; a file that turns bad fails closed. The client's `mcp_`
+  token is never passed to DeskAPI, and a `dk_` token sent to the MCP server is a 401 (MCP
   spec: "MUST NOT accept or transit any other tokens"). The role is always the one DeskAPI
-  reports for the mapped user, cached for 60 seconds.
-- A CLI `deskapi-mcp tokens add --email … --deskapi-token-file …` issues a token and prints
-  it once.
+  reports for the mapped user. `DESKAPI_TOKEN` is ignored over HTTP and the DeskAPI client
+  has no default token there, so a request can never fall back to an operator's token.
+- CLI: `deskapi-mcp tokens add --name NAME --deskapi-token-file PATH|- [--verify]` prints the
+  new token once on stdout (nothing else there); `tokens list` (no secrets); `tokens revoke
+  --id|--name`. `--file` overrides `MCP_TOKENS_FILE`.
 - **OAuth (optional, step C9):** Keycloak in Docker as the authorization server, with
   deskapi-mcp as the resource server (RFC 9728 metadata, audience check). Done only if time
   allows.
@@ -181,9 +214,11 @@ deskapi-mcp/
     errors.py                    # DeskAPI code → agent message
     untrusted.py                 # sanitise + fence
     shaping.py                   # compact response builders, money formatting
-    roles.py                     # role → visible tools
-    auth.py                      # HTTP bearer → DeskAPI user mapping
-    server.py                    # FastMCP app, instructions, registration
+    roles.py                     # role → visible tools, resources, prompts
+    auth.py                      # MCP token registry, HTTP bearer → DeskAPI user mapping
+    access.py                    # per-request identity + role filter (SDK middleware)
+    identity.py request_identity.py  # RequestIdentity, cached /me user
+    server.py                    # MCPServer app, instructions, registration, HTTP app
     tools/  orders.py refunds.py reports.py reservations.py promo_codes.py receipts.py
     resources.py  prompts.py
     templates/*.md
@@ -341,3 +376,32 @@ stops after each step for a summary.
     Review fixes: prompts reject undeclared arguments with -32602 (`_StrictPrompt`); the weekly prompt
     also needs the previous week and the week end inside the date range; the policy is capped at
     20,000 characters.
+12. C6 roles and HTTP (`access.py`, `auth.py`, `request_identity.py`). SDK 2.4.1 findings:
+    `MCPServer(middleware=[...])` takes server middleware that runs inline around every
+    request, before argument validation; `mcp.server.MethodMiddleware` gives typed hooks
+    (`on_list_tools`, `on_call_tool`, `on_read_resource`, `on_get_prompt`, …), the SDK's
+    intended way to hide tools per caller. `ctx.request` is the Starlette request on both
+    HTTP paths (handshake and 2026-07-28), so the verified `AuthenticatedUser` is read from
+    `ctx.request.scope["user"]` rather than from the `get_access_token()` context variable.
+    In stateless mode the per-request server task runs in the session manager's task
+    group, so we do not rely on context variables crossing that boundary: our middleware
+    sets the identity inside the request's own handler chain.
+    **Identity:** `identity_middleware` (outermost) resolves one `RequestIdentity` per
+    request (stdio: `STDIO_IDENTITY`, key `"stdio"`, token `None` = `DESKAPI_TOKEN`; HTTP:
+    key `mcp:<token id>` and the mapped `dk_` token from `MappedAccessToken`) and sets it in
+    a context variable for the rest of the chain; no identity on an HTTP request → -32600,
+    never a fallback. `make_call` sends `identity.deskapi_token` on every DeskAPI request
+    and `CurrentUserGetter` keys the `/me` cache by `identity.user_key`: both read the same
+    object, so the item-10 pairing problem cannot occur. The refund limiter stays keyed by
+    the DeskAPI user id from `/me` (two MCP tokens for one DeskAPI user share a window).
+    **Filter:** `RoleFilter(MethodMiddleware)` (inside it) — see §3.1. The tool-level early
+    refusal in `create_promo_code` stays as defence in depth. **Settings:** `MCP_HOST`,
+    `MCP_PORT` (1..65535), `MCP_TOKENS_FILE`, `MCP_ALLOWED_ORIGINS` (`scheme://host[:port|:*]`),
+    `MCP_ALLOWED_HOSTS` (`host[:port|:*]`), validated; `load_settings(transport="http")` drops
+    `DESKAPI_TOKEN`. `MeCache.put/keys` were added for tests. Tests: per-role visible sets,
+    refusals, `/me` failures, the bypassed-filter 403, registry (perms, atomic write,
+    reload, revocation, no secrets in logs/errors), CLI, and HTTP in process (httpx2
+    `ASGITransport` + the SDK client; respx for DeskAPI), including three tokens used
+    concurrently with `asyncio.gather` (own role list, own `/me`, own data, own rate-limit
+    bucket, DeskAPI sees only the mapped `dk_` tokens). Not done: no owner-uid check on the
+    registry (Docker bind mounts may differ; C7), no rate limit on failed bearer attempts.

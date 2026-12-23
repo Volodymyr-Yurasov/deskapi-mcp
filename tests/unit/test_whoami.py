@@ -6,14 +6,14 @@ from mcp import Client
 from deskapi_mcp.client import DeskAPIClient
 from deskapi_mcp.server import create_server
 
-from .conftest import BASE_URL, FAKE_TOKEN
+from .conftest import BASE_URL, FAKE_TOKEN, seeded_me_cache
 
 ME = {"id": 7, "email": "sam@example.com", "full_name": "Sam Support", "role": "support"}
 
 
 @pytest.fixture
 def server(settings):
-    return create_server(settings)
+    return create_server(settings, me_cache=seeded_me_cache("manager"))
 
 
 async def test_lists_whoami_with_annotations(server):

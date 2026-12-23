@@ -1,9 +1,9 @@
 """In-memory per-user state: the real-refund rate limit and the `/me` cache.
 
-Both are keyed by a caller-chosen hashable. With stdio there is one process and one DeskAPI
-user; the HTTP transport (C6) keys them by the mapped DeskAPI user, so each user has their
-own window and their own cached identity. Nothing here is persisted: a restart resets the
-window (documented in PLAN §6).
+The rate limiter is keyed by the DeskAPI user id (from `/me`), so two MCP tokens mapped to
+the same DeskAPI user share one window. The `/me` cache is keyed by the request identity's
+`user_key` (stdio: `"stdio"`; HTTP: `mcp:<token id>`), so each MCP token has its own entry.
+Nothing here is persisted: a restart resets the window (documented in PLAN §6).
 """
 
 import threading
@@ -88,8 +88,16 @@ class MeCache:
         if entry is not None and self._clock() < entry[0]:
             return entry[1]
         value = await fetch()
-        self._entries[key] = (self._clock() + self.ttl, value)
+        self.put(key, value)
         return value
+
+    def put(self, key: Hashable, value: Any) -> None:
+        self._entries[key] = (self._clock() + self.ttl, value)
+
+    def keys(self) -> list[Hashable]:
+        """Keys with a live entry (tests and diagnostics)."""
+        now = self._clock()
+        return [k for k, (expires, _) in self._entries.items() if now < expires]
 
     def invalidate(self, key: Hashable | None = None) -> None:
         if key is None:

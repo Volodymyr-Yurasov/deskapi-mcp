@@ -1,0 +1,210 @@
+"""MCP token registry (C6): format, hashing, permissions, atomic writes, reload, revocation."""
+
+import json
+import logging
+import os
+import stat
+
+import pytest
+
+from deskapi_mcp import auth
+from deskapi_mcp.auth import (
+    MCP_TOKEN_RE,
+    MappedAccessToken,
+    RegistryError,
+    RegistryTokenVerifier,
+    TokenRegistry,
+    add_token,
+    hash_token,
+    new_mcp_token,
+    read_registry,
+    revoke_token,
+)
+
+DK_A = "dk_" + "a" * 43
+DK_B = "dk_" + "b" * 43
+
+
+@pytest.fixture
+def path(tmp_path):
+    return tmp_path / "reg" / "mcp_tokens.json"
+
+
+def test_new_token_format():
+    tokens = {new_mcp_token() for _ in range(50)}
+    assert len(tokens) == 50
+    assert all(MCP_TOKEN_RE.fullmatch(t) and len(t) == 47 for t in tokens)
+
+
+def test_add_stores_only_the_hash_with_0600(path):
+    entry, token = add_token(path, "alice@example.com", DK_A)
+    text = path.read_text()
+    assert token not in text
+    assert hash_token(token) in text and entry.token_sha256 == hash_token(token)
+    assert DK_A in text  # needed to call DeskAPI as this user
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    data = json.loads(text)
+    assert data["version"] == 1
+    assert set(data["tokens"][0]) == {
+        "id",
+        "name",
+        "token_sha256",
+        "deskapi_token",
+        "created_at",
+        "revoked_at",
+    }
+    assert "deskapi_token" not in repr(entry) and DK_A not in repr(entry)
+
+
+def test_atomic_write_leaves_old_file_on_failure(path, monkeypatch):
+    add_token(path, "alice", DK_A)
+    before = path.read_bytes()
+
+    def boom(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(auth.os, "replace", boom)
+    with pytest.raises(OSError):
+        add_token(path, "bob", DK_B)
+    assert path.read_bytes() == before
+    assert sorted(p.name for p in path.parent.iterdir()) == [path.name, path.name + ".lock"]
+
+
+def test_duplicate_active_name_refused_but_reusable_after_revoke(path):
+    add_token(path, "alice", DK_A)
+    with pytest.raises(RegistryError, match="already exists"):
+        add_token(path, "alice", DK_B)
+    revoke_token(path, name="alice")
+    add_token(path, "alice", DK_B)
+    assert [e.active for e in read_registry(path)] == [False, True]
+
+
+@pytest.mark.parametrize("name", ["", "-x", "a b", "x" * 65, "é", "a/b"])
+def test_bad_names(path, name):
+    with pytest.raises(RegistryError, match="name"):
+        add_token(path, name, DK_A)
+
+
+@pytest.mark.parametrize("dk", ["", "dk_short", "mcp_" + "a" * 43, DK_A + "x"])
+def test_bad_deskapi_token(path, dk):
+    with pytest.raises(RegistryError) as exc:
+        add_token(path, "alice", dk)
+    assert "wrong format" in str(exc.value) and (not dk or dk not in str(exc.value))
+
+
+@pytest.mark.parametrize("mode", [0o644, 0o640, 0o604, 0o660, 0o602])
+def test_permissive_file_refused(path, mode):
+    add_token(path, "alice", DK_A)
+    os.chmod(path, mode)
+    with pytest.raises(RegistryError, match="chmod 600"):
+        TokenRegistry(path)
+
+
+def test_missing_file_refused(path):
+    with pytest.raises(RegistryError, match="does not exist"):
+        TokenRegistry(path)
+
+
+def test_symlink_refused(path, tmp_path):
+    add_token(path, "alice", DK_A)
+    link = tmp_path / "link.json"
+    link.symlink_to(path)
+    with pytest.raises(RegistryError):
+        TokenRegistry(link)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "not json",
+        "[]",
+        '{"version": 2, "tokens": []}',
+        '{"version": 1}',
+        '{"version": 1, "tokens": [1]}',
+        '{"version": 1, "tokens": [{"id": "tok_000000000000"}]}',
+    ],
+)
+def test_invalid_registry_refused(path, body):
+    path.parent.mkdir(parents=True)
+    path.write_text(body)
+    os.chmod(path, 0o600)
+    with pytest.raises(RegistryError):
+        TokenRegistry(path)
+
+
+def test_invalid_entry_error_does_not_echo_values(path):
+    entry, _ = add_token(path, "alice", DK_A)
+    data = json.loads(path.read_text())
+    data["tokens"][0]["deskapi_token"] = "dk_leaky-secret"
+    path.write_text(json.dumps(data))
+    with pytest.raises(RegistryError) as exc:
+        TokenRegistry(path)
+    assert "deskapi_token" in str(exc.value) and "leaky" not in str(exc.value)
+
+
+def test_lookup_ok_unknown_malformed_and_dk(path):
+    entry, token = add_token(path, "alice", DK_A)
+    reg = TokenRegistry(path)
+    found, reason = reg.lookup(token)
+    assert found == entry and reason == "ok"
+    assert reg.lookup(new_mcp_token()) == (None, "unknown token")
+    for bad in ["", token[:-1], token + "x", DK_A, "Bearer " + token, token.upper()]:
+        assert reg.lookup(bad)[0] is None
+
+
+def test_revocation_takes_effect_on_next_lookup(path):
+    entry, token = add_token(path, "alice", DK_A)
+    _, other = add_token(path, "bob", DK_B)
+    reg = TokenRegistry(path)
+    assert reg.lookup(token)[0] is not None
+    revoke_token(path, token_id=entry.id)
+    found, reason = reg.lookup(token)
+    assert found is None and reason == f"revoked token {entry.id}"
+    assert reg.lookup(other)[0] is not None
+
+
+def test_new_token_visible_without_restart(path):
+    add_token(path, "alice", DK_A)
+    reg = TokenRegistry(path)
+    _, token = add_token(path, "bob", DK_B)
+    assert reg.lookup(token)[0].name == "bob"
+
+
+def test_registry_going_bad_fails_closed(path, caplog):
+    _, token = add_token(path, "alice", DK_A)
+    reg = TokenRegistry(path)
+    os.chmod(path, 0o644)
+    with caplog.at_level(logging.ERROR, logger="deskapi_mcp.auth"):
+        assert reg.lookup(token)[0] is None
+    assert "refusing every token" in caplog.text
+    os.chmod(path, 0o600)
+    assert reg.lookup(token)[0] is not None
+    path.unlink()
+    assert reg.lookup(token)[0] is None
+
+
+def test_revoke_requires_exactly_one_selector_and_a_match(path):
+    add_token(path, "alice", DK_A)
+    with pytest.raises(RegistryError, match="exactly one"):
+        revoke_token(path)
+    with pytest.raises(RegistryError, match="exactly one"):
+        revoke_token(path, token_id="x", name="y")
+    with pytest.raises(RegistryError, match="No active token"):
+        revoke_token(path, name="nobody")
+
+
+async def test_verifier_maps_and_never_keeps_the_raw_token(path, caplog):
+    entry, token = add_token(path, "alice", DK_A)
+    verifier = RegistryTokenVerifier(TokenRegistry(path))
+    with caplog.at_level(logging.DEBUG):
+        access = await verifier.verify_token(token)
+        assert await verifier.verify_token(DK_A) is None
+        assert await verifier.verify_token(new_mcp_token()) is None
+    assert isinstance(access, MappedAccessToken)
+    assert access.token_id == entry.id and access.client_id == entry.id
+    assert access.deskapi_token.get_secret_value() == DK_A
+    assert token not in access.model_dump_json() and token not in repr(access)
+    assert DK_A not in repr(access) and DK_A not in str(access)
+    assert token not in caplog.text and DK_A not in caplog.text
+    assert "Rejected a bearer token: not an mcp_ token" in caplog.text
