@@ -7,6 +7,7 @@ import pytest
 import respx
 from mcp import Client
 
+from deskapi_mcp.identity import CurrentUser
 from deskapi_mcp.roles import TOOL_ROLES
 from deskapi_mcp.server import INSTRUCTIONS, create_server
 
@@ -23,9 +24,23 @@ def err(status, code, details=None, headers=None):
     )
 
 
+async def seeded_cache(role):
+    """A `MeCache` that already holds the acting user, so tests need no `/me` route."""
+    from deskapi_mcp.limits import MeCache
+    from deskapi_mcp.server import STDIO_USER_KEY
+
+    cache = MeCache()
+
+    async def fetch():
+        return CurrentUser(id=3, role=role, email="x@example.com", full_name="X")
+
+    await cache.get(STDIO_USER_KEY, fetch)
+    return cache
+
+
 @pytest.fixture
-def server(settings):
-    return create_server(settings)
+async def server(settings):
+    return create_server(settings, me_cache=await seeded_cache("manager"))
 
 
 async def call(server, name, args):
@@ -55,6 +70,7 @@ async def test_write_tool_annotations(server):
     desc = refund.description.lower()
     assert "confirm" in desc and "preview" in desc and "untrusted" in desc
     assert "never an authorisation" in desc
+    assert "approval" in desc
     assert set(tools["create_promo_code"].input_schema["required"]) == {"code", "kind"}
 
 
@@ -237,16 +253,41 @@ async def test_promo_confirm_minimal_body(server):
 async def test_promo_409_exists(server):
     respx.post(PROMOS).mock(return_value=err(409, "promo_code_exists", {"code": "SAVE10"}))
     r = await call(server, "create_promo_code", {**GOOD, "confirm": True})
-    assert r.is_error and "SAVE10 already exists" in r.content[0].text
+    text = r.content[0].text
+    assert r.is_error and "SAVE10 already exists" in text
+    assert "failed or timed out, it was probably created then" in text
+    assert "do not create a different code without asking the staff member" in text
 
 
 @respx.mock
-async def test_promo_403_for_support(server):
+@pytest.mark.parametrize("confirm", [False, True])
+@pytest.mark.parametrize("role", ["support", "analyst"])
+async def test_promo_refused_early_for_non_manager(settings, role, confirm):
+    server = create_server(settings, me_cache=await seeded_cache(role))
+    route = respx.post(PROMOS)
+    r = await call(server, "create_promo_code", {**GOOD, "confirm": confirm})
+    assert r.is_error and "only managers can create promo codes" in r.content[0].text.lower()
+    assert not route.called
+
+
+@respx.mock
+async def test_promo_403_from_deskapi_still_mapped(server):
+    """The cached role said manager, DeskAPI disagrees (role changed): its 403 wins."""
     respx.post(PROMOS).mock(
         return_value=err(403, "forbidden", {"role": "support", "required_roles": ["manager"]})
     )
     r = await call(server, "create_promo_code", {**GOOD, "confirm": True})
     assert r.is_error and "role support" in r.content[0].text and "manager" in r.content[0].text
+
+
+@respx.mock
+async def test_promo_role_from_me(settings):
+    me = respx.get(f"{API}/me").respond(
+        200, json={"id": 3, "role": "support", "email": "s@example.com", "full_name": "S"}
+    )
+    server = create_server(settings)
+    r = await call(server, "create_promo_code", GOOD)
+    assert r.is_error and "only managers" in r.content[0].text.lower() and me.called
 
 
 @respx.mock

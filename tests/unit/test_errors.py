@@ -282,7 +282,9 @@ def test_unknown_code_without_hint_gets_status_advice():
     assert "Retry later" in describe_error(DeskAPIError(status=502, code="x", message="m"))
 
 
-@pytest.mark.parametrize("reason", ["timeout", "unreachable", "server_error", "bad_response", "?"])
+@pytest.mark.parametrize(
+    "reason", ["timeout", "unreachable", "server_error", "bad_response", "interrupted", "?"]
+)
 def test_unavailable_is_short_and_generic(reason):
     exc = DeskAPIUnavailableError(reason, "secret detail http://u:p@host", request_id="mcp-abc")
     text = describe_error(exc)
@@ -290,7 +292,7 @@ def test_unavailable_is_short_and_generic(reason):
     assert len(text) < 250
 
 
-@pytest.mark.parametrize("reason", ["timeout", "server_error", "bad_response"])
+@pytest.mark.parametrize("reason", ["timeout", "server_error", "bad_response", "interrupted"])
 def test_ambiguous_failures_warn_about_writes(reason):
     text = describe_error(DeskAPIUnavailableError(reason, "x"))
     assert "If this was a change (refund, receipt, promo code)" in text
@@ -338,6 +340,7 @@ def test_to_tool_error():
         (DeskAPIUnavailableError("timeout", "t"), None, True),
         (DeskAPIUnavailableError("server_error", "t"), None, True),
         (DeskAPIUnavailableError("bad_response", "t"), None, True),
+        (DeskAPIUnavailableError("interrupted", "t"), None, True),
         (DeskAPIUnavailableError("unreachable", "t"), None, False),
     ],
 )

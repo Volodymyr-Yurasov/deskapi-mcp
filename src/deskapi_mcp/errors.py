@@ -323,7 +323,12 @@ _TEXTS: dict[str, Callable[[DeskAPIError], str]] = {
     "receipt_recently_sent": _receipt_recent,
     "product_unavailable": _product_unavailable,
     # promo codes
-    "promo_code_exists": _promo("already exists", "Choose another code."),
+    "promo_code_exists": _promo(
+        "already exists",
+        "If an earlier create_promo_code call for this code failed or timed out, it was "
+        "probably created then: check it before anything else, and do not create a different "
+        "code without asking the staff member.",
+    ),
     "invalid_validity_window": lambda e: (
         "valid_to must be later than valid_from (or than now, when valid_from is omitted)"
         + (f"; got {_str(e, 'valid_from')} to {_str(e, 'valid_to')}" if _str(e, "valid_to") else "")
@@ -411,6 +416,7 @@ _UNAVAILABLE = {
     "timeout": f"DeskAPI did not respond in time. {_MAYBE_APPLIED}",
     "server_error": f"DeskAPI had an internal error. {_MAYBE_APPLIED}",
     "bad_response": f"DeskAPI returned an unreadable response. {_MAYBE_APPLIED}",
+    "interrupted": f"The connection to DeskAPI broke during the request. {_MAYBE_APPLIED}",
     # Connection failed: nothing reached DeskAPI.
     "unreachable": "DeskAPI is unreachable right now. Retry in a minute.",
 }

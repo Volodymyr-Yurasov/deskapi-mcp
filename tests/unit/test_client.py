@@ -266,3 +266,33 @@ async def test_bad_per_call_token_rejected_locally(client, bad):
         await client.get("/x", token=bad)
     assert bad not in str(exc.value) or bad == ""
     assert not route.called
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "exc", [httpx.ConnectError("x"), httpx.ConnectTimeout("x"), httpx.PoolTimeout("x")]
+)
+async def test_not_sent_errors_are_unreachable(client, exc):
+    respx.get(f"{BASE_URL}/x").mock(side_effect=exc)
+    with pytest.raises(DeskAPIUnavailableError) as info:
+        await client.get("/x")
+    assert info.value.reason == "unreachable"
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    ("exc", "reason"),
+    [
+        (httpx.ReadTimeout("x"), "timeout"),
+        (httpx.WriteTimeout("x"), "timeout"),
+        (httpx.ReadError("x"), "interrupted"),
+        (httpx.WriteError("x"), "interrupted"),
+        (httpx.RemoteProtocolError("x"), "interrupted"),
+        (httpx.DecodingError("x"), "interrupted"),
+    ],
+)
+async def test_errors_after_sending_may_have_applied(client, exc, reason):
+    respx.get(f"{BASE_URL}/x").mock(side_effect=exc)
+    with pytest.raises(DeskAPIUnavailableError) as info:
+        await client.get("/x")
+    assert info.value.reason == reason

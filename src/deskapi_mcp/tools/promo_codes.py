@@ -8,6 +8,7 @@ valid_from (or after now when valid_from is omitted; DeskAPI re-checks with its 
 """
 
 import re
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
@@ -74,7 +75,7 @@ def _summary(body: dict[str, Any], vf: datetime | None, vt: datetime | None) -> 
     return f"Code {body['code']}: {off} off {scope}, valid from {start} {end}, {uses}."
 
 
-def register(server: MCPServer, call: Call) -> None:
+def register(server: MCPServer, call: Call, *, current_user: Callable[[], Awaitable[Any]]) -> None:
     @server.tool(
         title="Create promo code",
         annotations=write_annotations("Create promo code", destructive=False, idempotent=False),
@@ -136,6 +137,13 @@ def register(server: MCPServer, call: Call) -> None:
         ] = False,
     ) -> dict[str, Any]:
         clean = _code(code)
+        me = await current_user()
+        if me.role != "manager":
+            # Early, friendly refusal from the cached /me role; DeskAPI's 403 is the real guard.
+            raise ToolError(
+                f"Only managers can create promo codes; you act as role {me.role}. Nothing was "
+                "created. Ask a manager to create it."
+            )
         if kind == "percent" and (percent_bp is None or amount_cents is not None):
             raise ToolError("kind 'percent' needs percent_bp (1-10000) and no amount_cents.")
         if kind == "fixed" and (amount_cents is None or percent_bp is not None):

@@ -75,8 +75,12 @@ session from `GET /me` and the permission matrix in DeskAPI's PLAN §3.
 2. With `confirm=true`, `confirm_amount_cents` must equal the amount DeskAPI computes now
    (the tool runs the dry run again, then the real call with the same key). This blocks a
    blind confirm, and it blocks a confirm after the order changed. A mismatch returns a new
-   preview and nothing is refunded. A dry run that reports `replayed` ends the flow: already
-   done, no real call.
+   preview (without `confirm_with`: the user must see it again) and nothing is refunded. A
+   dry run that reports `replayed` ends the flow: already done, no real call.
+   `confirm_amount_cents` only proves a preview was made; the authorisation is the user's
+   explicit approval. The real human-in-the-loop guarantee is the client's approval rule
+   (`ask`, item 7) for this destructive tool, or MCP elicitation where the client supports
+   it (future).
 3. Over 200.00 EUR, the reason must be at least 20 characters and specific. Support gets
    DeskAPI's own `refund_limit_exceeded` with the hint to escalate, and the
    `refund-over-limit` template.
@@ -266,22 +270,36 @@ stops after each step for a summary.
     null, reason}`; it is sent on the dry runs and the real call. Consequence: repeating the
     exact same request (same lines, quantities and reason) later replays the first refund
     instead of making a second one; a genuinely separate refund needs its own reason. The
-    user id comes from `GET /me`, cached 60 s in `MeCache` (key `"default"` for stdio; C6 keys
-    it by the mapped user and can reuse the cached role). Confirm order: local checks → `/me`
-    → reserve a rate-limit slot (atomic, `threading.Lock`, before any refund HTTP call, so
-    concurrent confirms cannot overshoot) → dry run → replay? / amount mismatch? / >200 EUR
-    with a reason under 20 stripped characters? (each ends without a real call and releases
-    the slot) → real call. The slot is released after a definite DeskAPI refusal or a replay
-    and kept after a success, a timeout / 5xx / unreadable answer, or a cancellation (the
-    refund may have happened). The limiter is per process and resets on restart. The race
-    between the confirm's dry run and the real call is accepted: DeskAPI locks the order,
-    recomputes from stored state and enforces its caps and limits, and the key makes retries
-    replay. "Order changed" is detected only through the amount (the flow is stateless). The
-    preview's `confirm_with` holds every argument except `reason` (not echoed raw; the
-    reason is fenced in the result) and is omitted for replays and for >200 EUR refunds with
-    a short reason (`reason_too_short` explains). `refund_limit_exceeded` now names the
+    user comes from `GET /me`: `identity.make_current_user(call, cache, user_key)` caches the
+    whole `CurrentUser` (id, role, email, name) 60 s in `MeCache`; `user_key` is a per-call
+    getter like `get_client` (stdio: the constant `"stdio"`; C6 returns the mapped user).
+    Confirm order: local checks → `/me` → dry run → replay? (reported, no slot needed, even at
+    the limit) / amount mismatch? / >200 EUR with a reason under 20 stripped characters?
+    (each ends without a real call) → reserve a rate-limit slot (atomic, `threading.Lock`,
+    immediately before the real call, so concurrent confirms cannot overshoot) → real call.
+    The slot is released after a definite DeskAPI refusal (4xx), a connection that never
+    opened, or a replay; it is kept after a success, any 2xx (even an unreadable body: the
+    tool then says the refund was probably made), a timeout, a read/write/protocol error, a
+    5xx or a cancellation (the refund may have happened). The client now tells "not sent"
+    (`ConnectError`, `ConnectTimeout`, `PoolTimeout` → `unreachable`) from "sent, answer
+    lost" (other timeouts → `timeout`; other `httpx` errors → `interrupted`, with the
+    check-state text). The limiter is per process and resets on restart.
+    **Known limitation (race):** between the confirm's dry run and the real call another
+    refund can commit. DeskAPI locks the order, recomputes, enforces its caps and the key
+    makes retries replay, but the amount can change in either direction: shipping is added
+    to the refund that leaves no refundable units, so "refund line A" can come out larger
+    than confirmed. The tool compares the real amount with `confirm_amount_cents` and puts a
+    prominent `amount_differs_from_confirmed` first in the result. The real fix is a
+    backend `expected_amount_cents` check on the refund request (future DeskAPI change).
+    "Order changed" is otherwise detected only through the amount (the flow is stateless).
+    The preview's `confirm_with` holds every argument except `reason` (not echoed raw; the
+    reason is fenced in the result) and is omitted for replays, for amount mismatches, and
+    for >200 EUR refunds with a short reason (`reason_too_short` explains). `refund_limit_exceeded` now names the
     `refund-over-limit` template. `errors.to_tool_error` returns `DeskAPIToolError` (a
-    `ToolError` with `code`, `status`, `maybe_applied`). `resend_receipt`: no confirm.
+    `ToolError` with `code`, `status`, `maybe_applied`). `promo_code_exists` warns that an
+    earlier failed or timed-out create probably succeeded. `resend_receipt`: no confirm.
+    `create_promo_code` refuses non-managers early from the cached `/me` role (before the
+    preview); DeskAPI's 403 stays the real guard.
     `create_promo_code`: validated locally with DeskAPI's limits (code ASCII → strip →
     upper → `^[A-Z0-9_-]{3,32}$`; percent_bp 1..10000, amount 1..100,000,000, min order
     0..100,000,000, max_uses 1..1,000,000, strict ints; times ISO 8601 with a timezone in

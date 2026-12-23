@@ -171,20 +171,23 @@ class DeskAPIClient:
             response = await self._http.request(
                 method, path, params=params, json=json, headers=send_headers
             )
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+            # The request never left: nothing can have been applied.
+            logger.warning("%s %s [%s]: %s", method, path, request_id, type(exc).__name__)
+            raise DeskAPIUnavailableError(
+                "unreachable", "DeskAPI is unreachable (connection failed).", request_id
+            ) from None
         except httpx.TimeoutException:
             logger.warning("%s %s [%s]: timeout", method, path, request_id)
             raise DeskAPIUnavailableError(
                 "timeout", "DeskAPI did not respond in time.", request_id
             ) from None
-        except httpx.ConnectError:
-            logger.warning("%s %s [%s]: connect error", method, path, request_id)
-            raise DeskAPIUnavailableError(
-                "unreachable", "DeskAPI is unreachable (connection failed).", request_id
-            ) from None
         except httpx.HTTPError as exc:
+            # Read/write/protocol errors happen after (part of) the request was sent: DeskAPI
+            # may have applied it.
             logger.warning("%s %s [%s]: %s", method, path, request_id, type(exc).__name__)
             raise DeskAPIUnavailableError(
-                "unreachable", "DeskAPI is unreachable (network error).", request_id
+                "interrupted", "The connection to DeskAPI broke during the request.", request_id
             ) from None
 
         return self._handle(response, request_id, method, path)

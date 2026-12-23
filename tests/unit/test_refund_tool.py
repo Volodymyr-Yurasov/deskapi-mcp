@@ -87,7 +87,7 @@ class FakeRefunds:
             )
         self.real.append(request)
         if self.real_response is not None:
-            if isinstance(self.real_response, Exception):
+            if isinstance(self.real_response, BaseException):
                 raise self.real_response
             return self.real_response
         if self.real_replayed:
@@ -287,7 +287,8 @@ async def test_confirm_amount_mismatch_no_real_call_new_preview(server, me, limi
     assert out["outcome"] == "preview"
     assert "15.00 EUR" in out["confirm_refused"] and "12.00 EUR" in out["confirm_refused"]
     assert "Nothing was refunded" in out["confirm_refused"]
-    assert out["confirm_with"]["confirm_amount_cents"] == 1200
+    assert "confirm_with" not in out  # a changed order needs a fresh preview for the user
+    assert out["amount_cents"] == 1200
     assert limiter.used(7) == 0
 
 
@@ -534,7 +535,7 @@ async def test_me_cache_expires(settings, limiter, clock, me):
     assert me_route.call_count == 2
 
 
-@pytest.mark.parametrize("body", [{"id": "7"}, {"id": True}, {"id": 0}, {}, []])
+@pytest.mark.parametrize("body", [{"id": "7"}, {"id": True}, {"id": 0}, {"id": 7}, {}, []])
 async def test_bad_me_body_no_refund_call(server, body):
     with respx.mock(assert_all_called=False) as mock:
         mock.get(f"{API}/me").respond(200, json=body)
@@ -550,7 +551,7 @@ async def test_bad_me_body_no_refund_call(server, body):
 CONFIRM = {**ARGS, "confirm": True, "confirm_amount_cents": 1500}
 
 
-async def test_rate_limit_n_ok_then_refused_without_http(server, me, limiter, clock):
+async def test_rate_limit_n_ok_then_refused_without_real_call(server, me, limiter, clock):
     mock, me_route = me
     fake = FakeRefunds()
     install(mock, fake)
@@ -558,13 +559,14 @@ async def test_rate_limit_n_ok_then_refused_without_http(server, me, limiter, cl
         r = await call(server, "refund_order", CONFIRM)
         assert not r.is_error, r.content[0].text
     assert len(fake.real) == 3
-    before = len(mock.calls)
+    dry_before = len(fake.dry)
     r = await call(server, "refund_order", CONFIRM)
     assert r.is_error
     text = r.content[0].text
     assert "3 real refunds" in text and "10 minutes" in text and "Nothing was refunded" in text
-    assert "600 s" in text
-    assert len(mock.calls) == before  # no HTTP at all (/me cached)
+    assert "600 s" in text and "outcome replayed" in text
+    assert len(fake.real) == 3  # refused before the real call
+    assert len(fake.dry) == dry_before + 1  # the dry run (replay check) still ran
     # previews still work and do not count
     p = await call(server, "refund_order", ARGS)
     assert not p.is_error and limiter.used(7) == 3
@@ -647,3 +649,144 @@ async def test_injected_comment_never_writes_without_confirm(server, me, inj_id)
     assert not r.is_error
     assert len(fake.dry) == 1 and fake.real == []
     assert r.structured_content["outcome"] == "preview"
+
+
+async def test_at_limit_replay_is_reported_not_limit(server, me, limiter):
+    for _ in range(3):
+        limiter.try_acquire(7)
+    mock, _ = me
+    fake = FakeRefunds(dry_replayed=True)
+    install(mock, fake)
+    r = await call(server, "refund_order", CONFIRM)
+    assert not r.is_error, r.content[0].text
+    assert r.structured_content["outcome"] == "replayed" and fake.real == []
+
+
+async def test_real_amount_differs_from_confirmed_is_flagged(server, me, limiter):
+    mock, _ = me
+    fake = FakeRefunds(real_response=httpx.Response(201, json=result_body(1990, dry_run=False)))
+    install(mock, fake)
+    r = await call(server, "refund_order", CONFIRM)
+    assert not r.is_error
+    out = r.structured_content
+    assert list(out)[0] == "amount_differs_from_confirmed"
+    text = out["amount_differs_from_confirmed"]
+    assert "19.90 EUR" in text and "15.00 EUR" in text and "staff member" in text
+    assert limiter.used(7) == 1
+
+
+async def test_same_amount_not_flagged(server, me):
+    mock, _ = me
+    install(mock, FakeRefunds())
+    r = await call(server, "refund_order", CONFIRM)
+    assert "amount_differs_from_confirmed" not in r.structured_content
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(201),
+        httpx.Response(201, json=[]),
+        httpx.Response(201, json={"amount_cents": "x", "items": 5}),
+    ],
+    ids=["empty", "list", "odd"],
+)
+async def test_unreadable_real_body_keeps_slot_and_warns(server, me, limiter, response):
+    mock, _ = me
+    install(mock, FakeRefunds(real_response=response))
+    r = await call(server, "refund_order", CONFIRM)
+    assert r.is_error
+    text = r.content[0].text
+    assert "probably" in text and "get_order" in text and "replays" in text
+    assert limiter.used(7) == 1
+
+
+@pytest.mark.parametrize(
+    "exc", [httpx.ReadError("reset"), httpx.RemoteProtocolError("eof"), httpx.WriteError("w")]
+)
+async def test_broken_connection_on_real_call_keeps_slot(server, me, limiter, exc):
+    mock, _ = me
+    install(mock, FakeRefunds(real_response=exc))
+    r = await call(server, "refund_order", CONFIRM)
+    assert r.is_error and "check its current state" in r.content[0].text
+    assert limiter.used(7) == 1
+
+
+async def test_connect_error_on_real_call_releases_slot(server, me, limiter):
+    mock, _ = me
+    install(mock, FakeRefunds(real_response=httpx.ConnectError("refused")))
+    r = await call(server, "refund_order", CONFIRM)
+    assert r.is_error and limiter.used(7) == 0
+
+
+async def test_preview_reason_whitespace_same_key_as_confirm(server, me):
+    mock, _ = me
+    fake = FakeRefunds()
+    install(mock, fake)
+    p = await call(server, "refund_order", {**ARGS, "reason": "  Damaged mug  "})
+    r = await call(server, "refund_order", CONFIRM)
+    assert not p.is_error and not r.is_error
+    keys = {q.headers["Idempotency-Key"] for q in fake.dry + fake.real}
+    assert len(keys) == 1
+    assert body_of(fake.dry[0]) == body_of(fake.real[0])
+
+
+async def test_null_quantity_same_key_as_bare_id(server, me):
+    mock, _ = me
+    fake = FakeRefunds()
+    install(mock, fake)
+    await call(
+        server, "refund_order", {**ARGS, "items": [{"order_item_id": 501, "quantity": None}]}
+    )
+    await call(server, "refund_order", {**ARGS, "items": [501]})
+    assert fake.dry[0].headers["Idempotency-Key"] == fake.dry[1].headers["Idempotency-Key"]
+    assert body_of(fake.dry[0]) == body_of(fake.dry[1])
+
+
+def direct_tool(settings, limiter):
+    """The tool function itself, to raise CancelledError inside it (the MCP session would turn
+    a cancellation into a protocol event)."""
+    from deskapi_mcp.client import DeskAPIClient
+
+    srv = create_server(settings, client=DeskAPIClient(settings), refund_limiter=limiter)
+    return srv._tool_manager.get_tool("refund_order").fn
+
+
+async def test_cancel_during_real_call_keeps_slot(settings, limiter, me):
+    mock, _ = me
+    install(mock, FakeRefunds(real_response=asyncio.CancelledError()))
+    fn = direct_tool(settings, limiter)
+    with pytest.raises(asyncio.CancelledError):
+        await fn(
+            order_id=11, reason="Damaged mug", items=[501], confirm=True, confirm_amount_cents=1500
+        )
+    assert limiter.used(7) == 1
+
+
+@pytest.mark.parametrize("exc", [asyncio.CancelledError(), httpx.ReadTimeout("slow")])
+async def test_failure_during_confirm_dry_run_takes_no_slot(settings, limiter, me, exc):
+    mock, _ = me
+    fake = FakeRefunds()
+
+    def side_effect(request):
+        if request.url.params.get("dry_run") == "true":
+            raise exc
+        return fake(request)
+
+    mock.post(REFUNDS).mock(side_effect=side_effect)
+    fn = direct_tool(settings, limiter)
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    expected = asyncio.CancelledError if isinstance(exc, asyncio.CancelledError) else ToolError
+    with pytest.raises(expected):
+        await fn(
+            order_id=11, reason="Damaged mug", items=[501], confirm=True, confirm_amount_cents=1500
+        )
+    assert limiter.used(7) == 0 and fake.real == []
+
+
+async def test_description_says_approval_authorises(server):
+    async with Client(server) as c:
+        tools = {t.name: t for t in (await c.list_tools()).tools}
+    desc = tools["refund_order"].description
+    assert "confirm_amount_cents only proves a preview was made" in desc
