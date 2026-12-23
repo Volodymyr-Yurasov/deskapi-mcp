@@ -10,7 +10,7 @@ Backend facts it relies on are in `../deskapi/docs/PLAN.md` (§3 roles, §4 API,
 | Concern | Choice | Why |
 |---|---|---|
 | Language | Python 3.12 | Same as DeskAPI; the task names the official `mcp` SDK |
-| MCP | `mcp` 2.4.x (pinned), `FastMCP` API plus the low-level hooks where we need them (tool filtering per role) | Official SDK: handshake, both transports, the client used by the tests |
+| MCP | `mcp` 2.4.x (pinned), `MCPServer` (`mcp.server.mcpserver`; `FastMCP` was removed in 2.x) plus the low-level hooks where we need them (tool filtering per role) | Official SDK: handshake, both transports, the client used by the tests |
 | HTTP to DeskAPI | `httpx.AsyncClient` | Async, and it works with `respx` mocks |
 | Config | `pydantic-settings` | Same pattern as DeskAPI |
 | Tests | pytest, pytest-asyncio (or anyio), respx, the SDK's in-memory client and `stdio_client` / `streamablehttp_client` | Unit tests run without DeskAPI; integration tests run against the real one |
@@ -212,3 +212,12 @@ stops after each step for a summary.
    passthrough (§3.5). OAuth is optional.
 5. Stateless confirm flow (no server-side pending state), so it works under the 2025-11-25
    and 2026-07-28 protocol versions.
+6. C1: env vars `DESKAPI_URL`, `DESKAPI_TOKEN`, `DESKAPI_CONNECT_TIMEOUT` (3 s),
+   `DESKAPI_REQUEST_TIMEOUT` (15 s). A config error exits with code 2 and a message on stderr
+   that never contains the token or the URL's userinfo. Plain `http` to a non-loopback host
+   only gives a warning.
+7. C1 client: callers cannot override `Authorization`, `X-DeskAPI-Client` or `X-Request-ID`,
+   and redirects are never followed, so the token cannot be sent to another host. The `httpx`
+   and `httpcore` loggers are set to WARNING, so URLs with customer e-mails are not logged.
+   Requests can carry their own DeskAPI token (checked against the `dk_` format) for the
+   per-user HTTP mode in C6.
