@@ -33,6 +33,8 @@ class Settings(BaseSettings):
     request_timeout: float = Field(
         15.0, gt=0, allow_inf_nan=False, validation_alias="DESKAPI_REQUEST_TIMEOUT"
     )
+    # Real (non-dry-run, non-replay) refunds per DeskAPI user per rolling 10 minutes.
+    refund_rate_limit: int = Field(5, ge=1, le=1000, validation_alias="MCP_REFUND_RATE_LIMIT")
 
     @field_validator("deskapi_url")
     @classmethod
@@ -78,7 +80,7 @@ class Settings(BaseSettings):
 def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
     """Build `Settings` from `environ` (default: `os.environ`), or raise `ConfigError`."""
     env = os.environ if environ is None else environ
-    values = {k: v for k, v in env.items() if k.startswith("DESKAPI_")}
+    values = {k: v for k, v in env.items() if k.startswith(("DESKAPI_", "MCP_"))}
     try:
         return Settings.model_validate(values)
     except ValidationError as exc:
@@ -86,7 +88,7 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
         for err in exc.errors(include_input=False, include_url=False, include_context=False):
             msg = str(err["msg"]).removeprefix("Value error, ")
             field = ".".join(str(p) for p in err["loc"])
-            messages.append(msg if msg.startswith("DESKAPI_") else f"{field}: {msg}")
+            messages.append(msg if msg.startswith(("DESKAPI_", "MCP_")) else f"{field}: {msg}")
         raise ConfigError("; ".join(messages)) from None
 
 

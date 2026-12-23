@@ -108,3 +108,15 @@ def test_timeouts_reject_bad_values(name, bad):
 def test_insecure_url_warning(url, warns):
     s = load_settings({"DESKAPI_TOKEN": FAKE_TOKEN, "DESKAPI_URL": url})
     assert (insecure_url_warning(s) is not None) is warns
+
+
+def test_refund_rate_limit_default_and_env():
+    assert load_settings({"DESKAPI_TOKEN": FAKE_TOKEN}).refund_rate_limit == 5
+    s = load_settings({"DESKAPI_TOKEN": FAKE_TOKEN, "MCP_REFUND_RATE_LIMIT": "2"})
+    assert s.refund_rate_limit == 2
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "abc", "1001"])
+def test_refund_rate_limit_invalid(value):
+    with pytest.raises(ConfigError, match="MCP_REFUND_RATE_LIMIT"):
+        load_settings({"DESKAPI_TOKEN": FAKE_TOKEN, "MCP_REFUND_RATE_LIMIT": value})

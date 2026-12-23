@@ -112,7 +112,7 @@ def _refund_limit(exc: DeskAPIError) -> str:
     return (
         f"{amount} is over the support limit{cap} per refund; nothing was refunded. Do not "
         "split it into smaller refunds. Escalate to a manager, who can make this refund, and "
-        "tell the customer it has been escalated."
+        "tell the customer it has been escalated (reply template: refund-over-limit)."
     )
 
 
@@ -434,6 +434,24 @@ def describe_error(exc: BaseException) -> str:
     return "The MCP server hit an internal error. Tell the operator; do not retry in a loop."
 
 
-def to_tool_error(exc: BaseException) -> ToolError:
+class DeskAPIToolError(ToolError):
+    """A `ToolError` that remembers what DeskAPI said, so a tool can tell a definite refusal
+    (nothing changed) from a failure where the change may have been applied."""
+
+    def __init__(self, text: str, *, code: str | None, status: int | None, maybe_applied: bool):
+        super().__init__(text)
+        self.code = code
+        self.status = status
+        self.maybe_applied = maybe_applied
+
+
+def to_tool_error(exc: BaseException) -> DeskAPIToolError:
     """`raise to_tool_error(exc) from None` inside a tool → `isError: true` result."""
-    return ToolError(describe_error(exc))
+    text = describe_error(exc)
+    if isinstance(exc, DeskAPIError):
+        return DeskAPIToolError(
+            text, code=exc.code, status=exc.status, maybe_applied=exc.status >= 500
+        )
+    # No usable answer: only a failed connection proves nothing reached DeskAPI.
+    reason = getattr(exc, "reason", None)
+    return DeskAPIToolError(text, code=None, status=None, maybe_applied=reason != "unreachable")

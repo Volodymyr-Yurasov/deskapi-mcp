@@ -72,17 +72,20 @@ session from `GET /me` and the permission matrix in DeskAPI's PLAN §3.
 1. Without `confirm=true`, the tool always runs DeskAPI's `dry_run=true` and returns a
    preview: amount, lines, order status after the refund, remaining refundable amount, and
    what to call to confirm. Nothing is written.
-2. With `confirm=true`, `confirm_amount_cents` must equal the amount DeskAPI computes now.
-   This blocks a blind confirm, and it blocks a confirm after the order changed. A mismatch
-   returns a new preview and nothing is refunded.
+2. With `confirm=true`, `confirm_amount_cents` must equal the amount DeskAPI computes now
+   (the tool runs the dry run again, then the real call with the same key). This blocks a
+   blind confirm, and it blocks a confirm after the order changed. A mismatch returns a new
+   preview and nothing is refunded. A dry run that reports `replayed` ends the flow: already
+   done, no real call.
 3. Over 200.00 EUR, the reason must be at least 20 characters and specific. Support gets
    DeskAPI's own `refund_limit_exceeded` with the hint to escalate, and the
    `refund-over-limit` template.
 4. Idempotency key = sha256(user id, order id, normalised items, reason). A retry after a
    timeout replays instead of refunding twice. `replayed` is read before `status` (§10 of
    DeskAPI's PLAN).
-5. Session limits: at most N real refunds per session per 10 minutes (default 5),
-   configurable. This stops "refund all orders" from looping, even under the 200 EUR cap.
+5. Rate limit: at most N real refunds per DeskAPI user per rolling 10 minutes (default 5,
+   `MCP_REFUND_RATE_LIMIT`), in memory. Previews and replays do not count. This stops
+   "refund all orders" from looping, even under the 200 EUR cap.
 6. Every call sends `X-DeskAPI-Client: mcp` and `X-Request-ID: mcp-<uuid>`, so DeskAPI's audit
    log marks it "via MCP". The integration test checks the audit row.
 7. In the DeskAPI repo, `.claude/settings.json` gets an `ask` rule for
@@ -254,3 +257,35 @@ stops after each step for a summary.
    true}` (fenced fields may be str or object) and sends both `structuredContent` and a
    compact one-line JSON text block. Argument validation errors come back as `isError`
    results (pydantic text), not protocol errors.
+10. C4 write tools (`tools/{refunds,receipts,promo_codes}.py`, `limits.py`).
+    `refund_order`: items accept `[{order_item_id, quantity?}]` and bare ids (mixed is fine),
+    normalised to objects sorted by id; 1..50, unique, strict ints. `reason` ≤1000 raw
+    characters (DeskAPI's limit), stripped, non-empty, no NUL / lone surrogates.
+    `confirm`/`confirm_amount_cents` are strict (no `"true"` coercion). The idempotency key is
+    `mcp-` + sha256 of canonical JSON `{v:1, user_id, order_id, items: sorted [id, qty|null] or
+    null, reason}`; it is sent on the dry runs and the real call. Consequence: repeating the
+    exact same request (same lines, quantities and reason) later replays the first refund
+    instead of making a second one; a genuinely separate refund needs its own reason. The
+    user id comes from `GET /me`, cached 60 s in `MeCache` (key `"default"` for stdio; C6 keys
+    it by the mapped user and can reuse the cached role). Confirm order: local checks → `/me`
+    → reserve a rate-limit slot (atomic, `threading.Lock`, before any refund HTTP call, so
+    concurrent confirms cannot overshoot) → dry run → replay? / amount mismatch? / >200 EUR
+    with a reason under 20 stripped characters? (each ends without a real call and releases
+    the slot) → real call. The slot is released after a definite DeskAPI refusal or a replay
+    and kept after a success, a timeout / 5xx / unreadable answer, or a cancellation (the
+    refund may have happened). The limiter is per process and resets on restart. The race
+    between the confirm's dry run and the real call is accepted: DeskAPI locks the order,
+    recomputes from stored state and enforces its caps and limits, and the key makes retries
+    replay. "Order changed" is detected only through the amount (the flow is stateless). The
+    preview's `confirm_with` holds every argument except `reason` (not echoed raw; the
+    reason is fenced in the result) and is omitted for replays and for >200 EUR refunds with
+    a short reason (`reason_too_short` explains). `refund_limit_exceeded` now names the
+    `refund-over-limit` template. `errors.to_tool_error` returns `DeskAPIToolError` (a
+    `ToolError` with `code`, `status`, `maybe_applied`). `resend_receipt`: no confirm.
+    `create_promo_code`: validated locally with DeskAPI's limits (code ASCII → strip →
+    upper → `^[A-Z0-9_-]{3,32}$`; percent_bp 1..10000, amount 1..100,000,000, min order
+    0..100,000,000, max_uses 1..1,000,000, strict ints; times ISO 8601 with a timezone in
+    [2000-01-01, 2101-01-01) UTC, sent as UTC `+00:00`; valid_to after valid_from or after
+    the local now); only the given fields are sent. Without confirm: `{preview, summary,
+    would_create, next_step}`, no HTTP; with confirm: `{outcome: "created", …promo}`. The
+    server `instructions` describe the two-step write flow.

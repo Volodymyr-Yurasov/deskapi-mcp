@@ -20,6 +20,7 @@ TOOLS = {
     "list_reservations",
     "get_sales_report",
 }
+WRITE_TOOLS = {"refund_order", "resend_receipt", "create_promo_code"}
 INJECTIONS = json.loads(
     (Path(__file__).parent.parent / "fixtures" / "injections.json").read_text()
 )["injections"]
@@ -141,9 +142,9 @@ async def call(server, name, args=None):
 async def test_list_tools_annotations_and_schemas(server):
     async with Client(server) as c:
         tools = {t.name: t for t in (await c.list_tools()).tools}
-    assert set(tools) == TOOLS
-    assert set(TOOL_ROLES) == TOOLS
-    for t in tools.values():
+    assert set(tools) == TOOLS | WRITE_TOOLS
+    assert set(TOOL_ROLES) == TOOLS | WRITE_TOOLS
+    for t in (tools[name] for name in TOOLS):
         a = t.annotations
         assert (a.read_only_hint, a.idempotent_hint, a.destructive_hint, a.open_world_hint) == (
             True,
@@ -168,7 +169,7 @@ async def test_list_tools_annotations_and_schemas(server):
     assert all(
         p.get("description")
         for tool in tools.values()
-        if tool.name != "whoami"
+        if tool.name in TOOLS - {"whoami"}
         for p in tool.input_schema["properties"].values()
     )
     assert tools["get_sales_report"].input_schema["required"] == ["date_from", "date_to"]
@@ -179,7 +180,7 @@ async def test_list_tools_annotations_and_schemas(server):
 
 def test_role_metadata():
     assert TOOL_ROLES["get_sales_report"] == {"analyst", "manager"}
-    for name in TOOLS - {"get_sales_report"}:
+    for name in TOOLS - {"get_sales_report"}:  # read tools
         assert TOOL_ROLES[name] == ALL_ROLES
 
 

@@ -328,3 +328,20 @@ def test_other_exceptions_are_opaque():
 def test_to_tool_error():
     e = to_tool_error(err(404, "order_not_found", {"order_id": 1}))
     assert isinstance(e, ToolError) and "Order 1 does not exist" in str(e)
+
+
+@pytest.mark.parametrize(
+    ("exc", "code", "maybe"),
+    [
+        (DeskAPIError(409, "nothing_to_refund", "m"), "nothing_to_refund", False),
+        (DeskAPIError(500, "internal_error", "m"), "internal_error", True),
+        (DeskAPIUnavailableError("timeout", "t"), None, True),
+        (DeskAPIUnavailableError("server_error", "t"), None, True),
+        (DeskAPIUnavailableError("bad_response", "t"), None, True),
+        (DeskAPIUnavailableError("unreachable", "t"), None, False),
+    ],
+)
+def test_to_tool_error_keeps_code_and_maybe_applied(exc, code, maybe):
+    e = to_tool_error(exc)
+    assert isinstance(e, ToolError)
+    assert e.code == code and e.maybe_applied is maybe

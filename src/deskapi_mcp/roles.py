@@ -13,6 +13,9 @@ TOOL_ROLES: Final[dict[str, frozenset[str]]] = {
     "explain_price": ALL_ROLES,
     "list_reservations": ALL_ROLES,
     "get_sales_report": frozenset({"analyst", "manager"}),
+    "refund_order": frozenset({"support", "manager"}),
+    "resend_receipt": frozenset({"support", "manager"}),
+    "create_promo_code": frozenset({"manager"}),
 }
 
 
