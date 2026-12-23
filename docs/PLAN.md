@@ -221,3 +221,13 @@ stops after each step for a summary.
    and `httpcore` loggers are set to WARNING, so URLs with customer e-mails are not logged.
    Requests can carry their own DeskAPI token (checked against the `dk_` format) for the
    per-user HTTP mode in C6.
+8. C2 helpers: `errors.describe_error` / `to_tool_error` build every text from DeskAPI's
+   `code`, status, `details` and `Retry-After`, never from its `message` (only unknown codes
+   fall back to hint/message); any 401 means the server's own token is bad; refs are the last
+   8 characters of the request id. `untrusted.FenceContext` gives one 64-bit nonce per
+   response; the data's `<<untrusted` / `<<end` become `«untrusted` / `«end`, so the fence
+   cannot be forged. Limits: comment 600, name 120, refund reason 300. Product names and
+   SKUs are cleaned (invisible characters stripped, length capped) but not fenced. `shaping`
+   pairs `<name>_cents` with `<name>` ("12.34 EUR"), shortens timestamps to UTC seconds and
+   drops empty fields; the sales report switches from `by_day` to ISO `by_week` above 31
+   days. `tests/fixtures/injections.json` is exported by `scripts/export_injections.py`.

@@ -60,7 +60,9 @@ async def test_whoami_401_is_tool_error_with_hint(server):
         r = await c.call_tool("whoami", {})
     assert r.is_error
     text = r.content[0].text
-    assert "Invalid token." in text and "Use a valid token." in text
+    # The 401 text is ours (a server configuration problem), not DeskAPI's message.
+    assert "MCP server's own API token" in text and "operator" in text
+    assert "Invalid token." not in text
     assert FAKE_TOKEN not in text
 
 
