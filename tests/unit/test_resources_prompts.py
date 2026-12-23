@@ -76,7 +76,7 @@ async def test_list_resources_and_templates(server):
     assert set(tpl) == {"deskapi://orders/{order_id}", "deskapi://templates/{name}"}
     assert tpl["deskapi://orders/{order_id}"].mime_type == "application/json"
     assert tpl["deskapi://templates/{name}"].mime_type == "text/markdown"
-    assert set(RESOURCE_ROLES) == set(tpl) | {"deskapi://policies/refunds", "deskapi://templates"}
+    assert set(RESOURCE_ROLES) == set(tpl) | set(res)
 
 
 async def test_list_prompts(server):
@@ -344,11 +344,15 @@ async def test_double_charge_prompt(server):
         "search_orders",
         "get_order",
         "refund_order",
-        "WITHOUT confirm",
+        "status succeeded",
         "deskapi://policies/refunds",
         "deskapi://templates/double-charge",
-        "more than one payment",
-        "explicitly approve",
+        "more than one",
+        "escalate it to a manager or finance",
+        "cannot refund just the extra payment",
+        "do NOT preview or run a whole-order or line refund to fix a duplicate",
+        "only informs",
+        "explicitly approves that exact preview",
         "data",
     ):
         assert needle in text
@@ -462,3 +466,89 @@ async def test_long_question_is_cut(server):
         server, "answer_customer_question", {"order_id": "11", "question": "y" * 4000}
     )
     assert text.split("\n")[2].count("y") <= 1000 and "y" * 900 in text
+
+
+# --- review round 1 -----------------------------------------------------------------------------
+
+
+async def all_prompt_texts(server):
+    return [
+        await prompt(server, "investigate_double_charge", {"order_number": "DA-000123"}),
+        await prompt(server, "weekly_manager_report", {"week_start": "2026-12-14"}),
+        await prompt(server, "answer_customer_question", {"order_id": "11", "question": "hi"}),
+    ]
+
+
+async def test_no_prompt_tells_to_confirm_without_approval(server):
+    for text in await all_prompt_texts(server):
+        if "confirm=true" in text or "confirm" in text.lower().replace("without confirm", ""):
+            assert "explicitly approve" in text, text
+    assert "confirm" not in (await all_prompt_texts(server))[2].lower()
+
+
+@pytest.mark.parametrize(
+    "prompt_name",
+    ["investigate_double_charge", "weekly_manager_report", "answer_customer_question"],
+)
+async def test_prompt_unknown_argument_is_invalid_params(server, prompt_name):
+    good = {
+        "investigate_double_charge": {"order_number": "DA-000123"},
+        "weekly_manager_report": {"week_start": "2026-12-14"},
+        "answer_customer_question": {"order_id": "11", "question": "hi"},
+    }[prompt_name]
+    async with Client(server) as c:
+        with pytest.raises(MCPError) as exc:
+            await c.get_prompt(prompt_name, {**good, "confirm": "true"})
+    assert exc.value.code == -32602
+    assert "confirm" in exc.value.message and "Allowed" in exc.value.message
+
+
+@pytest.mark.parametrize("bad", ["2000-01-03", "2100-12-27"])
+async def test_weekly_report_range_edges_refused(server, bad):
+    async with Client(server) as c:
+        with pytest.raises(MCPError) as exc:
+            await c.get_prompt("weekly_manager_report", {"week_start": bad})
+    assert exc.value.code == -32602 and "range" in exc.value.message
+
+
+async def test_weekly_report_range_edges_accepted(server):
+    # Monday 2000-01-10: previous week starts exactly 2000-01-03 (inside); the Monday
+    # 2100-12-20 week ends 2100-12-26 (inside).
+    for ok in ("2000-01-10", "2100-12-20"):
+        assert "get_sales_report" in await prompt(
+            server, "weekly_manager_report", {"week_start": ok}
+        )
+
+
+BANNED = (
+    "guarantee",
+    "will be refunded",
+    "within 24",
+    "within 48",
+    "by {",
+    "immediately",
+    "promise you",
+)
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_templates_make_no_promises(name):
+    text = resources.template_text(name).lower()
+    for phrase in BANNED:
+        assert phrase not in text, phrase
+    assert not re.search(r"\b(within|in) \d+ ", text)  # no fixed deadlines
+    assert "follow_up_time" not in text
+
+
+def test_double_charge_template_does_not_promise_a_refund():
+    text = resources.template_text("double-charge")
+    dup = text.split("## Reply: duplicate confirmed")[1].split("## Reply: no duplicate")[0]
+    assert "escalated the duplicate charge of {amount} for correction" in dup
+    assert "refunded the extra" not in text and "refund" not in dup.lower()
+
+
+@respx.mock
+async def test_policy_is_capped(server):
+    respx.get(f"{API}/policies/refunds").respond(200, json={**POLICY, "content": "p" * 50_000})
+    text = (await read(server, "deskapi://policies/refunds")).text
+    assert len(text) < 20_200 and "policy truncated" in text

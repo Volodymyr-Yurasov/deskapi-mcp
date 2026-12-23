@@ -18,8 +18,8 @@ Subject: Your refund request for order {order_number}
 Hello {customer_name},
 
 Thank you for your patience. Your refund request of {amount} for order {order_number} needs
-approval from a manager, and we have passed it on. We will contact you again by {follow_up_time}
-with the result.
+approval from a manager, and we have passed it on. We will contact you again once a manager has
+decided.
 
 Kind regards,
 {agent_name}

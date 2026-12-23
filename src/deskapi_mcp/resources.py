@@ -15,6 +15,7 @@ from deskapi_mcp.tools._common import MALFORMED, Call
 from deskapi_mcp.tools.orders import fetch_order
 from deskapi_mcp.untrusted import sanitise
 
+MAX_POLICY = 20_000  # characters; the real policy is ~2k
 FULL_COMMENT = 5000  # the resource carries the whole comment; get_order cuts at 600
 
 TEMPLATES_DIR: Final = Path(__file__).parent / "templates"
@@ -38,7 +39,6 @@ PLACEHOLDERS: Final = frozenset(
         "refund_date",
         "item_list",
         "remaining_amount",
-        "follow_up_time",
         "payment_summary",
         "order_total",
         "price_lines",
@@ -128,6 +128,8 @@ def register(server: MCPServer, call: Call) -> None:
         # Staff-authored, trusted: passed through verbatim, no fence. Invisible and control
         # characters are still stripped (cheap, and the document is quoted to customers).
         content, _ = sanitise(body["content"])
+        if len(content) > MAX_POLICY:
+            content = content[:MAX_POLICY].rstrip() + "\n\n[policy truncated: too long]"
         version, _ = sanitise(str(body.get("version", "?")))
         updated, _ = sanitise(str(body.get("updated", "?")))
         return f"Policy `refunds`, version {version[:32]} (updated {updated[:32]})\n\n{content}\n"

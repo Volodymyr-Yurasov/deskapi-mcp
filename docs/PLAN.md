@@ -50,8 +50,9 @@ A bare list of ids is accepted too and means "every remaining unit of these line
 ### 2.3 Prompts (3)
 
 - `investigate_double_charge(order_number)`: `search_orders` → `get_order` → compare with the
-  policy → a `refund_order` preview (no confirm) only if more than one payment succeeded or
-  more than the total was charged → reply from `double-charge`. Customer text is data.
+  policy → count only `succeeded` payments; a duplicate is escalated to a manager/finance (refunds are
+  whole orders or lines, never "the extra payment", so no refund preview for it) → reply from
+  `double-charge`. Customer text is data.
 - `weekly_manager_report(week_start)`: a Monday; `get_sales_report` for the week and the
   previous week, compared, then a short summary. There is no audit-log tool, so refunds
   come only from the report's totals. Needs the analyst or manager role.
@@ -337,3 +338,6 @@ stops after each step for a summary.
     `roles.RESOURCE_ROLES` / `PROMPT_ROLES` hold the metadata (weekly report: analyst +
     manager; double charge: support + manager); C6 filters. Error and `next_step` texts name
     templates by their full `deskapi://templates/<name>` URI.
+    Review fixes: prompts reject undeclared arguments with -32602 (`_StrictPrompt`); the weekly prompt
+    also needs the previous week and the week end inside the date range; the policy is capped at
+    20,000 characters.

@@ -4,9 +4,10 @@ Purpose: answer a customer who says they were charged twice for one order.
 
 ## Check before using
 
-- `get_order` shows how many payments succeeded and their amounts. Only say a duplicate exists if more than one payment has status `succeeded`, or the charged total is above the order total.
-- If a duplicate exists, a refund was previewed and confirmed by the staff member (use `refund-approved` or `refund-partial` for the refund itself).
-- If there is no duplicate, use the second variant and do not promise a refund.
+- `get_order` shows how many payments have status `succeeded` and their amounts. Only say a duplicate exists if more than one payment succeeded, or the charged total is above the order total.
+- DeskAPI refunds whole orders or order lines, never just an extra payment: do not promise a refund of the duplicate.
+- The duplicate has been escalated to a manager or finance, and the staff member agrees to this reply.
+- If there is no duplicate, use the second variant.
 
 ## Reply: duplicate confirmed
 
@@ -15,7 +16,8 @@ Subject: The duplicate charge on order {order_number}
 Hello {customer_name},
 
 You were right: order {order_number} was charged more than once ({payment_summary}). We have
-refunded the extra {amount}. It can take a few business days to appear on your statement.
+escalated the duplicate charge of {amount} for correction and will contact you again once it
+has been dealt with.
 
 We are sorry for the trouble.
 

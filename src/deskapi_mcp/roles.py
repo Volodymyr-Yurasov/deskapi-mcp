@@ -29,6 +29,17 @@ RESOURCE_ROLES: Final[dict[str, frozenset[str]]] = {
     "deskapi://policies/refunds": ALL_ROLES,
     "deskapi://templates": ALL_ROLES,
     "deskapi://templates/{name}": ALL_ROLES,
+    **{
+        f"deskapi://templates/{n}": ALL_ROLES
+        for n in (
+            "refund-approved",
+            "refund-partial",
+            "refund-over-limit",
+            "double-charge",
+            "receipt-resent",
+            "price-explanation",
+        )
+    },
 }
 
 PROMPT_ROLES: Final[dict[str, frozenset[str]]] = {
