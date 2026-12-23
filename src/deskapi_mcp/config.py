@@ -4,11 +4,13 @@ The token is a `SecretStr`; error messages are built from our own text only, nev
 pydantic's default output (which would echo the offending input value).
 """
 
+import ipaddress
 import os
 import re
 from collections.abc import Mapping
 from urllib.parse import urlsplit
 
+import httpx
 from pydantic import Field, SecretStr, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -37,11 +39,14 @@ class Settings(BaseSettings):
     def _check_url(cls, v: str) -> str:
         v = v.strip().rstrip("/")
         msg = "DESKAPI_URL must be an http(s) URL such as http://127.0.0.1:8010"
+        if re.search(r"[\s\x00-\x1f\x7f]", v):
+            raise ValueError(msg)
         try:
+            httpx.URL(v)
             parts = urlsplit(v)
             host = parts.hostname
             parts.port  # noqa: B018 - raises ValueError on a bad port
-        except ValueError:
+        except (ValueError, httpx.InvalidURL):
             raise ValueError(msg) from None
         if parts.scheme not in ("http", "https") or not host:
             raise ValueError(msg)
@@ -89,7 +94,10 @@ def insecure_url_warning(settings: Settings) -> str | None:
     """A warning text if the token would travel over plain http to a non-loopback host."""
     parts = urlsplit(settings.deskapi_url)
     host = (parts.hostname or "").lower()
-    loopback = host in ("localhost", "::1") or host.startswith("127.")
+    try:
+        loopback = ipaddress.ip_address(host.strip("[]")).is_loopback
+    except ValueError:
+        loopback = host == "localhost"
     if parts.scheme == "http" and not loopback:
         return "DESKAPI_URL uses plain http to a non-loopback host: the token is sent unencrypted."
     return None

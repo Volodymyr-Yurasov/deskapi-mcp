@@ -73,6 +73,9 @@ def test_token_not_in_repr_or_str():
         "http://host.test/?a=1",
         "http://host.test/#frag",
         "http://host.test:notaport",
+        "http://ho st",
+        "http://host\r\n.test",
+        "http://",
     ],
 )
 def test_url_rejects_userinfo_query_fragment(url):
@@ -94,6 +97,8 @@ def test_timeouts_reject_bad_values(name, bad):
     [
         ("http://127.0.0.1:8010", False),
         ("http://localhost:8010", False),
+        ("http://127.0.0.2:8010", False),
+        ("http://127.evil.com", True),
         ("http://[::1]:8010", False),
         ("https://deskapi.example.com", False),
         ("http://deskapi.example.com", True),

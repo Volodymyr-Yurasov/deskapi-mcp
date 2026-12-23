@@ -47,6 +47,7 @@ def _run_cli(env_extra: dict[str, str]) -> subprocess.CompletedProcess[bytes]:
         ({}, b"DESKAPI_TOKEN is not set"),
         ({"DESKAPI_TOKEN": "${DESKAPI_TOKEN}"}, b"unexpanded variable"),
         ({"DESKAPI_TOKEN": BAD_FORMAT_TOKEN}, b"wrong format"),
+        ({"DESKAPI_TOKEN": FAKE_TOKEN, "DESKAPI_URL": "http://ho st"}, b"DESKAPI_URL"),
     ],
 )
 def test_startup_config_errors(env, expected):

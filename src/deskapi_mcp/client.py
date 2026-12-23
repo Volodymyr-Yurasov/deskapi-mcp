@@ -16,7 +16,7 @@ from typing import Any, Self
 import httpx
 from pydantic import SecretStr
 
-from deskapi_mcp.config import Settings
+from deskapi_mcp.config import TOKEN_RE, Settings
 
 logger = logging.getLogger("deskapi_mcp.client")
 
@@ -152,6 +152,9 @@ class DeskAPIClient:
             bearer = token.get_secret_value()
         else:
             bearer = token
+        if token is not None and not TOKEN_RE.fullmatch(bearer):
+            # Programming error: never sent, never echoed.
+            raise ValueError("per-call token has an invalid format")
         request_id = f"mcp-{uuid.uuid4().hex}"
         send_headers = {
             k: v for k, v in (headers or {}).items() if k.lower() not in _RESERVED_HEADERS

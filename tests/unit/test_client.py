@@ -256,3 +256,13 @@ async def test_logs_never_contain_query_or_token(client, caplog):
     logged = "\n".join(r.getMessage() for r in caplog.records)
     assert "jane.doe" not in logged
     assert FAKE_TOKEN not in logged
+
+
+@respx.mock
+@pytest.mark.parametrize("bad", ["", "dk_" + "a" * 43 + "\r\nX-Evil: 1", "nope", " " + FAKE_TOKEN])
+async def test_bad_per_call_token_rejected_locally(client, bad):
+    route = respx.get(f"{BASE_URL}/x").respond(200, json={})
+    with pytest.raises(ValueError, match="invalid format") as exc:
+        await client.get("/x", token=bad)
+    assert bad not in str(exc.value) or bad == ""
+    assert not route.called
