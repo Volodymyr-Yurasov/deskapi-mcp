@@ -270,3 +270,39 @@ def test_revoke_in_shared_directory_refused(path):
             revoke_token(path, name="alice")
     finally:
         os.chmod(path.parent, 0o700)
+
+
+def _registry_without_lock(path):
+    """A valid registry written directly (no lock file yet)."""
+    from deskapi_mcp.auth import TokenEntry, write_registry
+
+    entry = TokenEntry(
+        id="tok_0123456789ab",
+        name="alice",
+        token_sha256=hash_token(new_mcp_token()),
+        deskapi_token=auth.SecretStr(DK_A),
+        created_at="2026-12-23T10:00:00Z",
+    )
+    write_registry(path, [entry])
+    assert sorted(p.name for p in path.parent.iterdir()) == [path.name]
+
+
+@pytest.mark.parametrize("op", ["add", "revoke"])
+@pytest.mark.parametrize("bad", ["file_0644", "shared_dir"])
+def test_refused_before_any_lock_or_temp_file(path, op, bad):
+    _registry_without_lock(path)
+    before = path.read_bytes()
+    if bad == "file_0644":
+        os.chmod(path, 0o644)
+    else:
+        os.chmod(path.parent, 0o777)
+    try:
+        with pytest.raises(RegistryError, match="chmod 600" if bad == "file_0644" else "directory"):
+            if op == "add":
+                add_token(path, "bob", DK_B)
+            else:
+                revoke_token(path, name="alice")
+        assert sorted(p.name for p in path.parent.iterdir()) == [path.name]  # no .lock, no tmp
+        assert path.read_bytes() == before
+    finally:
+        os.chmod(path.parent, 0o700)
