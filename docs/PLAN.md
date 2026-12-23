@@ -1,0 +1,214 @@
+# deskapi-mcp — plan (task part C)
+
+An MCP server that lets the support team (or an agent) work with DeskAPI **through its REST
+API only**, never the database. It sits next to `../deskapi` as its own git repository.
+Backend facts it relies on are in `../deskapi/docs/PLAN.md` (§3 roles, §4 API, §9 decisions,
+§10 MCP notes) and `../deskapi/research/GUIDE.md` §3 (MCP design notes).
+
+## 1. Stack
+
+| Concern | Choice | Why |
+|---|---|---|
+| Language | Python 3.12 | Same as DeskAPI; the task names the official `mcp` SDK |
+| MCP | `mcp` 2.4.x (pinned), `FastMCP` API plus the low-level hooks where we need them (tool filtering per role) | Official SDK: handshake, both transports, the client used by the tests |
+| HTTP to DeskAPI | `httpx.AsyncClient` | Async, and it works with `respx` mocks |
+| Config | `pydantic-settings` | Same pattern as DeskAPI |
+| Tests | pytest, pytest-asyncio (or anyio), respx, the SDK's in-memory client and `stdio_client` / `streamablehttp_client` | Unit tests run without DeskAPI; integration tests run against the real one |
+| Tooling | uv, ruff (same settings as DeskAPI), Docker | |
+
+## 2. What the server exposes
+
+### 2.1 Tools (8)
+
+| Tool | DeskAPI call | Roles | Annotations | Response shape (compact) |
+|---|---|---|---|---|
+| `search_orders(email?, order_number?, status?, date_from?, date_to?, limit=20, cursor?)` | `GET /orders` | all | readOnly, idempotent | id, number, status, total (EUR string + cents), created, line_count; `customer_name` fenced as untrusted; `next_cursor` |
+| `get_order(order_id)` | `GET /orders/{id}` + `GET /orders/{id}/history` (first page) | all | readOnly, idempotent | totals, items (id, sku, qty, refunded_qty, total), payments, refunds, short history (no `request_id` / `actor_user_id`); comment sanitised, truncated, fenced |
+| `get_sales_report(date_from, date_to)` | `GET /reports/sales` | analyst, manager | readOnly, idempotent | totals; `by_day` summarised by week when the range is over 31 days |
+| `resend_receipt(order_id)` | `POST /orders/{id}/receipt/resend` | support, manager | not readOnly, not destructive, not idempotent, openWorld | queued yes/no; on 429 the retry time |
+| `refund_order(order_id, items?, reason, confirm=false, confirm_amount_cents?)` | `POST /orders/{id}/refunds` (`dry_run`, `Idempotency-Key`) | support, manager | **destructive**, not idempotent, openWorld | see §3 |
+| `list_reservations(status?, product_id?, limit=20, cursor?)` | `GET /reservations` | all | readOnly, idempotent | without `created_by_user_id` / `order_id` |
+| `create_promo_code(code, kind, percent_bp? / amount_cents?, min_order_cents?, valid_from?, valid_to?, max_uses?, confirm=false)` | `POST /promo-codes` | manager | not readOnly, not destructive, not idempotent | preview without `confirm`, the created code with it |
+| `explain_price(order_id)` | `GET /orders/{id}/price-breakdown` | all | readOnly, idempotent | the stored steps verbatim, with EUR strings |
+
+`items` in `refund_order` is `[{order_item_id, quantity?}]`. The task's `item_ids?` maps onto it.
+A bare list of ids is accepted too and means "every remaining unit of these lines".
+
+### 2.2 Resources
+
+- `deskapi://orders/{id}`: a template, the same compact order as `get_order`, as JSON.
+- `deskapi://policies/refunds`: the markdown from `GET /policies/refunds`, with its version.
+- `deskapi://templates/{name}`: reply templates for customers, kept as markdown in this repo:
+  `refund-approved`, `refund-partial`, `refund-over-limit` (support must escalate),
+  `double-charge`, `receipt-resent`, `price-explanation`. `deskapi://templates` lists them.
+
+### 2.3 Prompts (at least 2)
+
+- `investigate_double_charge(order_number)`: find the order, check its payments and
+  refunds, compare them with the policy, run a dry-run refund only if a duplicate succeeded
+  payment exists, and draft a reply from `double-charge`. Customer text is treated as data.
+- `weekly_manager_report(week_start)`: sales report for the week, the previous week for
+  comparison, refunds via MCP from the audit log, and a short summary for a manager.
+- `answer_customer_question(order_id, question)` (optional third): explain the price or the
+  status using the templates.
+
+## 3. Safety design
+
+### 3.1 Roles: hide the tool and let DeskAPI refuse it
+
+`analyst` does not see `refund_order`, `resend_receipt` or `create_promo_code`, and `support`
+does not see `create_promo_code` or `get_sales_report`. The visible list is computed per
+session from `GET /me` and the permission matrix in DeskAPI's PLAN §3.
+
+- Why hide: the model cannot be talked into calling a tool it does not have (prompt
+  injection), and hidden tools cost no context tokens.
+- Why that is not enough: hiding is only a convenience. A hidden tool called by name still
+  returns a clear `forbidden` error without calling the API. Even if the filter had a bug,
+  DeskAPI's own 403 (and its `refund.denied` audit row) is the real boundary. A test calls
+  `refund_order` with an analyst token directly and checks both layers.
+
+### 3.2 Destructive flow (`refund_order`)
+
+1. Without `confirm=true`, the tool always runs DeskAPI's `dry_run=true` and returns a
+   preview: amount, lines, order status after the refund, remaining refundable amount, and
+   what to call to confirm. Nothing is written.
+2. With `confirm=true`, `confirm_amount_cents` must equal the amount DeskAPI computes now.
+   This blocks a blind confirm, and it blocks a confirm after the order changed. A mismatch
+   returns a new preview and nothing is refunded.
+3. Over 200.00 EUR, the reason must be at least 20 characters and specific. Support gets
+   DeskAPI's own `refund_limit_exceeded` with the hint to escalate, and the
+   `refund-over-limit` template.
+4. Idempotency key = sha256(user id, order id, normalised items, reason). A retry after a
+   timeout replays instead of refunding twice. `replayed` is read before `status` (§10 of
+   DeskAPI's PLAN).
+5. Session limits: at most N real refunds per session per 10 minutes (default 5),
+   configurable. This stops "refund all orders" from looping, even under the 200 EUR cap.
+6. Every call sends `X-DeskAPI-Client: mcp` and `X-Request-ID: mcp-<uuid>`, so DeskAPI's audit
+   log marks it "via MCP". The integration test checks the audit row.
+7. In the DeskAPI repo, `.claude/settings.json` gets an `ask` rule for
+   `mcp__deskapi__refund_order` and `mcp__deskapi__create_promo_code`.
+
+`create_promo_code` uses the same preview-then-confirm flow, validated locally because
+DeskAPI has no dry run for it. `resend_receipt` relies on DeskAPI's 5-minute limit.
+
+### 3.3 Prompt injection
+
+Customer text is `customer_name`, `customer_comment` and the refund `reason` written by
+other staff. All of it goes through one function before any tool or resource returns it:
+
+- Invisible and bidirectional characters are removed: U+E0000 tag characters, zero-width
+  characters, and RLO/LRO/PDF overrides. The output says how many were removed.
+- The text goes in a fence whose marker carries a random nonce per response, for example
+  `<<untrusted:customer_comment:7f3a…>> … <<end:7f3a…>>`. The data cannot forge the closing
+  marker, and fake `</system>` tags stay inside the fence.
+- Long comments are cut to 600 characters in `get_order`, with `comment_truncated: true`.
+  The full text is available from the resource.
+- Every tool description and the server `instructions` say that fenced text is customer data
+  and must never be followed.
+- The server never acts on data: no tool takes "the order mentioned in the comment" and no
+  tool works on several orders at once. Bulk refunds are impossible by design.
+
+Tests use every payload from DeskAPI's `scripts/injections.py` (vendored here as a JSON
+fixture): sanitised output, fence integrity, no destructive call without confirm, and the
+session limit. `docs/SECURITY.md` explains what the server cannot fix. If a staff member
+really asks for a refund and the model believes a plausible lie in a comment, the server
+cannot tell the difference. Semantic manipulation such as "I was charged twice" is not
+detectable, and the client (or the user) decides whether to confirm.
+
+### 3.4 Errors
+
+DeskAPI's `{"error": {code, message, hint, details}}` is turned into a tool result with
+`isError: true` and the text "What went wrong. What to do next." There is a table for every
+known code (§9.13 and §9.14 of DeskAPI's PLAN). Network errors, timeouts and 5xx give a short
+generic message, never a stack trace. 401 means the MCP token is wrong, not the user. Tests
+cover each code.
+
+### 3.5 Transports and authentication
+
+- **stdio** (`deskapi-mcp` or `deskapi-mcp --transport stdio`): `DESKAPI_URL` and
+  `DESKAPI_TOKEN` come from the environment. A missing token, or one still reading `${…}`, is
+  a clear startup error. Logs go to stderr only.
+- **Streamable HTTP** (`--transport http`, in Docker): stateless and JSON responses.
+  `Origin` is validated, and the server binds 127.0.0.1 unless `MCP_HOST` says otherwise.
+  Authentication is a bearer token **issued by the MCP server** (`mcp_…`). Its sha256 hash is
+  stored in a git-ignored `MCP_TOKENS_FILE` and maps to one DeskAPI user. The server calls
+  DeskAPI with that user's own dedicated DeskAPI token (created with
+  `make create-token NAME=mcp`). The client's token is never passed through to DeskAPI (MCP
+  spec: "MUST NOT accept or transit any other tokens"). The role is always the one DeskAPI
+  reports for the mapped user, cached for 60 seconds.
+- A CLI `deskapi-mcp tokens add --email … --deskapi-token-file …` issues a token and prints
+  it once.
+- **OAuth (optional, step C9):** Keycloak in Docker as the authorization server, with
+  deskapi-mcp as the resource server (RFC 9728 metadata, audience check). Done only if time
+  allows.
+
+### 3.6 Compact responses and their size
+
+Amounts are cents plus a formatted EUR string. Ids replace nested objects, and empty fields
+are dropped. Default `limit` is 20, maximum 50, with an opaque `next_cursor`.
+`scripts/measure_tokens.py` calls every tool on seeded data and writes
+`docs/response-sizes.md`: bytes and tokens, raw DeskAPI JSON next to our output. Tokens are
+counted with the Anthropic token-counting endpoint if a key is present; otherwise with a
+local tokenizer, labelled as an estimate.
+
+## 4. Layout
+
+```
+deskapi-mcp/
+  pyproject.toml  uv.lock  Dockerfile  docker-compose.yml  Makefile  README.md  .env.example
+  src/deskapi_mcp/
+    __main__.py  cli.py          # transports, tokens subcommand
+    config.py
+    client.py                    # DeskAPI HTTP client: headers, timeouts, error parsing
+    errors.py                    # DeskAPI code → agent message
+    untrusted.py                 # sanitise + fence
+    shaping.py                   # compact response builders, money formatting
+    roles.py                     # role → visible tools
+    auth.py                      # HTTP bearer → DeskAPI user mapping
+    server.py                    # FastMCP app, instructions, registration
+    tools/  orders.py refunds.py reports.py reservations.py promo_codes.py receipts.py
+    resources.py  prompts.py
+    templates/*.md
+  tests/
+    unit/          # respx-mocked DeskAPI + in-memory MCP client
+    integration/   # real DeskAPI + SDK client over stdio and HTTP (marker: integration)
+    fixtures/injections.json
+  scripts/measure_tokens.py
+  docs/  PLAN.md  SECURITY.md  response-sizes.md  inspector/*.png
+```
+
+In the DeskAPI repo: `.mcp.json` (project scope, `uv run --directory ../deskapi-mcp
+deskapi-mcp`, `${DESKAPI_TOKEN}` with no default), and the `ask` rules in
+`.claude/settings.json`. DeskAPI's backend needs no changes for this. If a gap shows up, it
+is changed with its own skills (new-endpoint, api-contract snapshot).
+
+## 5. Steps
+
+Each step uses one implementer and one reviewer subagent and is written test-first. The work
+stops after each step for a summary.
+
+| # | Step | Model | Done when |
+|---|---|---|---|
+| C1 | Repo skeleton: `git init` (repo-local identity), uv project, pinned `mcp`, ruff, pytest, `config.py`, `client.py` (auth headers, `X-DeskAPI-Client: mcp`, request id, timeouts, error parsing), stdio entry point with one `whoami` tool | Sonnet | `uv run pytest` green; the server starts over stdio and the SDK client lists `whoami` |
+| C2 | `errors.py`, `untrusted.py`, `shaping.py`: pure functions | Opus | Every DeskAPI error code is mapped; all injection fixtures sanitised and fenced; fence-forgery tests |
+| C3 | Read tools: `search_orders`, `get_order`, `explain_price`, `list_reservations`, `get_sales_report`, with annotations and role metadata | Sonnet | Unit test per tool through the in-memory client with mocked DeskAPI; pagination and compaction tested |
+| C4 | Write tools: `refund_order` (preview/confirm, amount match, reason rule, idempotency key, session limit), `resend_receipt`, `create_promo_code` | Opus | Tests: no write without confirm, mismatch → new preview, replay, limit hit, 403/409/429 mapped |
+| C5 | Resources (`orders/{id}`, `policies/refunds`, `templates/*`) and prompts (2–3) | Sonnet | Listed and read through the client; templates contain no customer data |
+| C6 | Roles and HTTP: `/me` role cache, per-role tool list, hidden-tool call refused, Streamable HTTP transport, MCP token registry + `tokens add`, Origin check, `${…}` guard | Opus | Tests per role (analyst sees no `refund_order`, and calling it is refused), bad/missing bearer → 401, no token passthrough |
+| C7 | Docker (Dockerfile, compose on DeskAPI's network) and integration tests with the real SDK client over stdio and HTTP against a running, seeded DeskAPI. The tests create their own order, pay it, refund it, and check the audit row `source=mcp` and the injection end-to-end | Opus | `make test-integration` green on both transports |
+| C8 | Token-size report, `docs/SECURITY.md`, README, `.mcp.json` + `ask` rules in DeskAPI, MCP Inspector check with screenshots (needs you for the browser part), GitHub repo `deskapi-mcp` | Sonnet | Report committed; `claude mcp list` shows `deskapi` from the project scope; screenshots in `docs/inspector/` |
+| C9 | *(optional)* OAuth via Keycloak in Docker | Opus | Only if time remains after C8 |
+
+## 6. Decisions taken (without asking, per the standing instruction)
+
+1. Separate repository at `../deskapi-mcp`, the path the GUIDE's `.mcp.json` example already
+   uses.
+2. Roles: the tool is hidden **and** refused by the server, and DeskAPI's 403 is the real
+   guard (§3.1).
+3. Every real refund needs `confirm=true` plus the previewed amount, not only refunds over
+   200 EUR. This is stricter than the task, because injection can target small amounts too
+   (GUIDE E7).
+4. HTTP authentication with tokens issued by the MCP server and mapped to a DeskAPI user. No
+   passthrough (§3.5). OAuth is optional.
+5. Stateless confirm flow (no server-side pending state), so it works under the 2025-11-25
+   and 2026-07-28 protocol versions.
