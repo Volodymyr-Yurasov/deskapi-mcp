@@ -235,3 +235,38 @@ def test_registry_in_readable_directory_ok(path):
     add_token(path, "alice", DK_A)
     os.chmod(path.parent, 0o755)
     TokenRegistry(path)
+
+
+@pytest.mark.parametrize("mode", [0o777, 0o770, 0o702])
+def test_first_add_into_shared_directory_refused_before_writing(tmp_path, mode):
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    os.chmod(shared, mode)
+    target = shared / "mcp_tokens.json"
+    try:
+        with pytest.raises(RegistryError, match="directory"):
+            add_token(target, "alice", DK_A)
+        assert list(shared.iterdir()) == []  # no registry, no lock file, no temp file
+    finally:
+        os.chmod(shared, 0o700)
+
+
+def test_add_and_revoke_refuse_an_existing_bad_file_before_writing(path):
+    add_token(path, "alice", DK_A)
+    os.chmod(path, 0o644)
+    before = path.read_bytes()
+    with pytest.raises(RegistryError, match="chmod 600"):
+        add_token(path, "bob", DK_B)
+    with pytest.raises(RegistryError, match="chmod 600"):
+        revoke_token(path, name="alice")
+    assert path.read_bytes() == before
+
+
+def test_revoke_in_shared_directory_refused(path):
+    add_token(path, "alice", DK_A)
+    os.chmod(path.parent, 0o777)
+    try:
+        with pytest.raises(RegistryError, match="directory"):
+            revoke_token(path, name="alice")
+    finally:
+        os.chmod(path.parent, 0o700)

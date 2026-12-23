@@ -177,10 +177,15 @@ class HostOriginGate:
         self._check = TransportSecurityMiddleware(settings)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] in ("http", "websocket"):
+        if scope["type"] == "http":
             # is_post=False: only Host and Origin here; Content-Type stays the transport's.
             response = await self._check.validate_request(Request(scope), is_post=False)
             if response is not None:
                 await response(scope, receive, send)
                 return
-        await self.app(scope, receive, send)
+        elif scope["type"] == "websocket":
+            # No websocket routes: refuse before accepting (the client sees HTTP 403).
+            await receive()  # websocket.connect
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        await self.app(scope, receive, send)  # lifespan and checked http

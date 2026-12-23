@@ -307,3 +307,27 @@ async def test_stdio_logs_name_the_caller(settings, respx_mock, caplog):
         async with Client(create_server(settings)) as c:
             await c.call_tool("refund_order", CONFIRM)
     assert "Refused tool refund_order for role analyst (stdio [stdio])" in caplog.text
+
+
+async def test_prompt_and_resource_refusal_logs_name_the_caller(
+    settings, monkeypatch, respx_mock, caplog
+):
+    import logging
+
+    monkeypatch.setitem(roles.RESOURCE_ROLES, "deskapi://policies/refunds", frozenset({"manager"}))
+    server = server_for(settings, "analyst")
+    with caplog.at_level(logging.INFO, logger="deskapi_mcp.access"):
+        async with Client(server) as c:
+            with pytest.raises(MCPError):
+                await c.get_prompt("investigate_double_charge", {"order_number": "DA-000123"})
+        server = server_for(settings, "analyst")
+        async with Client(server) as c:
+            with pytest.raises(MCPError):
+                await c.read_resource("deskapi://policies/refunds")
+    assert (
+        "Refused prompt investigate_double_charge for role analyst (stdio [stdio])" in caplog.text
+    )
+    assert (
+        "Refused resource deskapi://policies/refunds for role analyst (stdio [stdio])"
+        in caplog.text
+    )

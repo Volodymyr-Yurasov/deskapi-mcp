@@ -45,6 +45,10 @@ _ID_RE = re.compile(r"tok_[0-9a-f]{12}", re.ASCII)
 _SHA_RE = re.compile(r"[0-9a-f]{64}", re.ASCII)
 _TIME_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", re.ASCII)
 REGISTRY_VERSION = 1
+SHARED_DIR = (
+    "The directory of MCP_TOKENS_FILE is writable by group/others; use a private "
+    "directory (chmod 700)."
+)
 
 
 class RegistryError(Exception):
@@ -107,10 +111,7 @@ def check_permissions(st: os.stat_result, parent: os.stat_result | None = None) 
             "`chmod 600` on it (it holds DeskAPI tokens)."
         )
     if parent is not None and parent.st_mode & 0o022:
-        raise RegistryError(
-            "The directory of MCP_TOKENS_FILE is writable by group/others; use a private "
-            "directory (chmod 700)."
-        )
+        raise RegistryError(SHARED_DIR)
 
 
 def _parse_entry(raw: Any, n: int) -> TokenEntry:
@@ -223,6 +224,21 @@ def _locked(path: Path) -> Iterator[None]:
         os.close(fd)
 
 
+def _check_location(path: Path) -> None:
+    """Before any write: the directory (if it exists) must not be group/world-writable and
+    an existing registry must pass the same checks as at startup."""
+    try:
+        parent = os.stat(path.parent)
+    except FileNotFoundError:
+        return  # created by us with 0700
+    except OSError:
+        raise RegistryError("The directory of MCP_TOKENS_FILE cannot be read.") from None
+    if parent.st_mode & 0o022:
+        raise RegistryError(SHARED_DIR)
+    if path.exists() or path.is_symlink():
+        read_registry(path)
+
+
 def add_token(path: Path, name: str, deskapi_token: str) -> tuple[TokenEntry, str]:
     """Issue a new `mcp_` token for `deskapi_token`. Returns the entry and the token (shown
     once; only its hash is stored)."""
@@ -235,6 +251,7 @@ def add_token(path: Path, name: str, deskapi_token: str) -> tuple[TokenEntry, st
         raise RegistryError(
             "The DeskAPI token has the wrong format: expected 'dk_' + 43 characters."
         )
+    _check_location(path)
     with _locked(path):
         entries = read_registry(path) if path.exists() else []
         if any(e.name == name and e.active for e in entries):
@@ -258,6 +275,7 @@ def add_token(path: Path, name: str, deskapi_token: str) -> tuple[TokenEntry, st
 def revoke_token(path: Path, *, token_id: str | None = None, name: str | None = None) -> TokenEntry:
     if (token_id is None) == (name is None):
         raise RegistryError("Give exactly one of --id and --name.")
+    _check_location(path)
     with _locked(path):
         entries = read_registry(path)
         matches = [

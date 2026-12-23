@@ -277,9 +277,23 @@ async def test_healthz_checks_host_and_origin(env, deskapi, headers, status):
 
 
 async def test_subscriptions_listen_not_served(env, deskapi):
-    body = {"jsonrpc": "2.0", "id": 1, "method": "subscriptions/listen", "params": {}}
+    """On 2026-07-28 the SDK would open a listen stream; with `subscriptions=False` the
+    method is not registered and the request is -32601."""
+    assert "subscriptions/listen" not in env.server._lowlevel_server._request_handlers
+    meta = {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": {"name": "t", "version": "1"},
+        "io.modelcontextprotocol/clientCapabilities": {},
+    }
+    body = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "subscriptions/listen",
+        "params": {"_meta": meta, "notifications": {}},
+    }
+    headers = {**ACCEPT, "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": body["method"]}
     async with env.http(env.tokens["manager"]) as h:
-        r = await h.post("/mcp", json=body, headers=ACCEPT)
+        r = await h.post("/mcp", json=body, headers=headers, timeout=5)
     assert r.json()["error"]["code"] == -32601
 
 
@@ -457,3 +471,27 @@ def test_create_server_transport_and_verifier_go_together(settings, tmp_path):
         create_server(settings, transport="http")
     with pytest.raises(ValueError):
         create_server(settings, token_verifier=object())  # type: ignore[arg-type]
+
+
+async def test_gate_refuses_websocket_and_passes_lifespan(env):
+    from deskapi_mcp.server import HostOriginGate, transport_security
+
+    inner_calls = []
+
+    async def inner(scope, receive, send):
+        inner_calls.append(scope["type"])
+
+    gate = HostOriginGate(inner, transport_security(env.settings))
+    sent = []
+
+    async def receive():
+        return {"type": "websocket.connect"}
+
+    async def send(message):
+        sent.append(message)
+
+    ws = {"type": "websocket", "path": "/mcp", "headers": [(b"host", b"127.0.0.1:8765")]}
+    await gate(ws, receive, send)
+    assert sent == [{"type": "websocket.close", "code": 1008}] and inner_calls == []
+    await gate({"type": "lifespan"}, receive, send)
+    assert inner_calls == ["lifespan"]
