@@ -234,7 +234,8 @@ stops after each step for a summary.
    fence cannot be forged. Sanitising strips Cc/Cf/Cs/Co/Cn and default-ignorable code points, except Cn in
    U+1F000–1FAFF (emoji newer than Python's Unicode database). Limitation: other characters
    assigned after that Unicode version are still stripped as Cn until Python is upgraded.
-   A single look-alike bracket is neutralised only in the marker shape `end:` / `untrusted:`. Limits: comment 600, name 120, refund reason 300. Product names and
+   A double look-alike bracket before `end` / `untrusted` (ASCII or fullwidth letters) is
+   always neutralised; a single one only in the marker shape `end:` / `untrusted:`. Limits: comment 600, name 120, refund reason 300. Product names and
    SKUs are cleaned (invisible characters stripped, length capped) but not fenced. `shaping`
    pairs `<name>_cents` with `<name>` ("12.34 EUR"), shortens timestamps to UTC seconds and
    drops empty fields; the sales report switches from `by_day` to ISO `by_week` above 31

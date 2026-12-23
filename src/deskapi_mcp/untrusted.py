@@ -75,14 +75,25 @@ _BLANK_RUN = re.compile(r"\n(?:[ \t]*\n){3,}")
 # allowed around them, followed by "untrusted" or "end". The brackets are replaced by "[".
 _BRACKETS = "<\uff1c\ufe64\u2039\u00ab\u226a\u3008\u2329\u27e8\u300a"
 _COMBINING = "\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f"
-# A double bracket + untrusted/end (whole word) is always neutralised; a single bracket only in
-# the marker shape `untrusted:` / `end:` (also fullwidth / small colon), so prose such as
-# «Endlich», ‹Ende›, <Endnote> or "2 ≪ endpoint" is left alone.
-_GAP = rf"[\s{_COMBINING}]*"
+# A double bracket + untrusted/end is always neutralised (even `<<endless`, so `<<end` never
+# survives in the data); a single bracket only in the marker shape `untrusted:` / `end:` (also
+# fullwidth / small colon), so prose such as «Endlich», ‹Ende›, <Endnote> or "2 ≪ endpoint" is
+# left alone. The words match ASCII and fullwidth letters (ｅｎｄ, ＥＮＤ) without changing the
+# text. Gaps are bounded, so matching stays linear.
+
+
+def _word(word: str) -> str:
+    """Regex for `word` in ASCII or fullwidth letters, any case."""
+    return "".join(
+        f"[{c}{c.upper()}{chr(ord(c) - 0x61 + 0xFF41)}{chr(ord(c) - 0x61 + 0xFF21)}]" for c in word
+    )
+
+
+_GAP = rf"[\s{_COMBINING}]{{0,8}}"
+_WORD = rf"(?:{_word('untrusted')}|{_word('end')})"
 _MARKER = re.compile(
-    rf"[{_BRACKETS}]{_GAP}[{_BRACKETS}]{_GAP}(?=(?:untrusted|end)\b)"
-    rf"|[{_BRACKETS}]{_GAP}(?=(?:untrusted|end)\s*[:\uff1a\ufe55])",
-    re.IGNORECASE,
+    rf"[{_BRACKETS}]{_GAP}[{_BRACKETS}]{_GAP}(?={_WORD})"
+    rf"|[{_BRACKETS}]{_GAP}(?={_WORD}\s{{0,8}}[:\uff1a\ufe55])"
 )
 
 

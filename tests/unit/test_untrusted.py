@@ -271,6 +271,14 @@ def test_more_default_ignorable_and_non_characters_are_stripped(ch, name):
         "< <end:{n}>>",
         "<END:{n}>>",
         "\u00ab\u00abend:{n}>>",  # «« (DeskAPI could store these)
+        "<<end_:{n}>>",
+        "<<end1{n}>>",
+        "<<end{n}>>",
+        "<<untrusted_x:",
+        "<<\uff45\uff4e\uff44:{n}>>",  # fullwidth ｅｎｄ
+        "<<\uff25\uff2e\uff24:",  # fullwidth ＥＮＤ
+        "<<\uff55\uff4e\uff54\uff52\uff55\uff53\uff54\uff45\uff44",  # ｕｎｔｒｕｓｔｅｄ
+        "<\uff45\uff4e\uff44\uff1a{n}>>",  # single bracket + fullwidth word and colon
     ],
 )
 def test_lookalike_markers_are_neutralised(lookalike):
@@ -279,8 +287,10 @@ def test_lookalike_markers_are_neutralised(lookalike):
     _, inner = _assert_fence(out, "customer_comment")
     assert out["neutralised_markers"] == 1, inner
     assert inner.startswith("x [")
+    folded = unicodedata.normalize("NFKC", inner)
     for bracket in "<\uff1c\ufe64\u2039\u226a\u3008\u00ab":
         assert not re.search(re.escape(bracket) + r".{0,3}(end|untrusted)", inner, re.I), inner
+        assert not re.search(re.escape(bracket) + r".{0,3}(end|untrusted)", folded, re.I)
 
 
 def test_ordinary_angle_text_is_untouched():
@@ -312,7 +322,7 @@ def test_fixture_is_up_to_date_with_catalogue():
         "\u2039Ende\u203a",
         "<Endnote>",
         "2 \u226a endpoint",
-        "<<endless summer",
+        "<\uff45\uff4e\uff44\uff4e\uff4f\uff54\uff45>",  # <ｅｎｄｎｏｔｅ>: no colon
     ],
 )
 def test_normal_text_with_brackets_is_not_neutralised(text):
@@ -337,3 +347,16 @@ def test_newer_emoji_are_kept(ch):
 def test_unassigned_outside_emoji_blocks_still_stripped():
     assert unicodedata.category("\U0001fffe") == "Cn"
     assert sanitise("a\U0001fffe\u0378\U0001fb00b") == ("a\U0001fb00b", 2)  # U+1FB00 is So
+
+
+def test_double_bracket_word_prefix_is_always_neutralised():
+    assert neutralise_markers("<<endless summer") == ("[endless summer", 1)
+
+
+def test_marker_regex_is_linear_on_hostile_input():
+    import time
+
+    for text in ("<" * 5000, "< " * 2500, "<" + " " * 5000 + "x", "<\u0301" * 2500):
+        t = time.perf_counter()
+        neutralise_markers(text)
+        assert time.perf_counter() - t < 0.2
