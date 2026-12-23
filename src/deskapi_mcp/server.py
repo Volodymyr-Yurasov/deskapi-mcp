@@ -57,6 +57,8 @@ def create_server(settings: Settings, *, client: DeskAPIClient | None = None) ->
     async def whoami() -> dict[str, Any]:
         """Return the DeskAPI user this server acts as (id, email, full name, role)."""
         me = await call("GET", "/api/v1/me")
+        if not isinstance(me, dict):
+            raise ToolError("DeskAPI returned an unexpected response for /me. Tell the operator.")
         return {k: me.get(k) for k in ("id", "email", "full_name", "role")}
 
     return mcp

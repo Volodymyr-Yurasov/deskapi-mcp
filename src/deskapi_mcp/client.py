@@ -14,6 +14,7 @@ from types import TracebackType
 from typing import Any, Self
 
 import httpx
+from pydantic import SecretStr
 
 from deskapi_mcp.config import Settings
 
@@ -72,6 +73,10 @@ def _parse_retry_after(value: str | None) -> int | None:
         return None
 
 
+def _text_or_none(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
 def _json_or_none(response: httpx.Response) -> Any:
     try:
         return response.json()
@@ -109,8 +114,9 @@ class DeskAPIClient:
         *,
         params: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
+        token: SecretStr | str | None = None,
     ) -> Any:
-        return await self.request("GET", path, params=params, headers=headers)
+        return await self.request("GET", path, params=params, headers=headers, token=token)
 
     async def post(
         self,
@@ -119,8 +125,11 @@ class DeskAPIClient:
         params: dict[str, Any] | None = None,
         json: Any = None,
         headers: dict[str, str] | None = None,
+        token: SecretStr | str | None = None,
     ) -> Any:
-        return await self.request("POST", path, params=params, json=json, headers=headers)
+        return await self.request(
+            "POST", path, params=params, json=json, headers=headers, token=token
+        )
 
     async def request(
         self,
@@ -130,15 +139,26 @@ class DeskAPIClient:
         params: dict[str, Any] | None = None,
         json: Any = None,
         headers: dict[str, str] | None = None,
+        token: SecretStr | str | None = None,
     ) -> Any:
-        """Send a request and return the parsed JSON body of a 2xx answer."""
+        """Send a request and return the parsed JSON body of a 2xx answer.
+
+        `token` overrides the configured default for this call only, so one pooled
+        connection serves many users (HTTP transport, step C6).
+        """
+        if token is None:
+            bearer = self._token
+        elif isinstance(token, SecretStr):
+            bearer = token.get_secret_value()
+        else:
+            bearer = token
         request_id = f"mcp-{uuid.uuid4().hex}"
         send_headers = {
             k: v for k, v in (headers or {}).items() if k.lower() not in _RESERVED_HEADERS
         }
         send_headers.update(
             {
-                "Authorization": f"Bearer {self._token}",
+                "Authorization": f"Bearer {bearer}",
                 CLIENT_HEADER: CLIENT_NAME,
                 REQUEST_ID_HEADER: request_id,
                 "Accept": "application/json",
@@ -183,8 +203,8 @@ class DeskAPIClient:
             return_error = DeskAPIError(
                 status=status,
                 code=err["code"],
-                message=str(err.get("message") or "DeskAPI reported an error."),
-                hint=err.get("hint"),
+                message=_text_or_none(err.get("message")) or "DeskAPI reported an error.",
+                hint=_text_or_none(err.get("hint")),
                 details=err.get("details"),
                 request_id=rid,
                 retry_after=_parse_retry_after(response.headers.get("Retry-After")),

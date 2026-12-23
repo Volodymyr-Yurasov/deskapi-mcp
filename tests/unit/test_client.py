@@ -1,10 +1,14 @@
+import logging
 import re
 
 import httpx
 import pytest
 import respx
+from pydantic import SecretStr
 
+from deskapi_mcp.cli import configure_logging
 from deskapi_mcp.client import DeskAPIClient, DeskAPIError, DeskAPIUnavailableError
+from deskapi_mcp.errors import describe_error
 
 from .conftest import BASE_URL, FAKE_TOKEN
 
@@ -177,3 +181,78 @@ async def test_deskapi_error_repr_has_no_token(client):
     with pytest.raises(DeskAPIError) as exc:
         await client.get("/x")
     assert FAKE_TOKEN not in repr(exc.value) + str(exc.value)
+
+
+@respx.mock
+async def test_redirect_not_followed(client):
+    respx.get(f"{BASE_URL}/x").respond(302, headers={"Location": "http://evil.test/steal"})
+    target = respx.get("http://evil.test/steal").respond(200, json={})
+    with pytest.raises(DeskAPIError) as exc:
+        await client.get("/x")
+    assert exc.value.code == "unexpected_response"
+    assert not target.called
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {"x-request-id": "mine"},
+        {"X-REQUEST-ID": "mine", "AUTHORIZATION": "Bearer evil"},
+        {"authorization": "Bearer evil", "x-deskapi-client": "api"},
+    ],
+)
+async def test_reserved_headers_case_insensitive(client, headers):
+    route = respx.get(f"{BASE_URL}/x").respond(200, json={})
+    await client.get("/x", headers=headers)
+    req = route.calls.last.request
+    assert REQUEST_ID_RE.fullmatch(req.headers["x-request-id"])
+    assert req.headers["authorization"] == f"Bearer {FAKE_TOKEN}"
+    assert req.headers["x-deskapi-client"] == "mcp"
+    assert "evil" not in str(req.headers.multi_items())
+
+
+@respx.mock
+@pytest.mark.parametrize("wrap", [lambda t: t, lambda t: SecretStr(t)])
+async def test_per_call_token_overrides_default(client, wrap):
+    route = respx.get(f"{BASE_URL}/x").respond(200, json={})
+    other = "dk_" + "Z" * 43
+    await client.get("/x", token=wrap(other))
+    assert route.calls.last.request.headers["authorization"] == f"Bearer {other}"
+    await client.get("/x")
+    assert route.calls.last.request.headers["authorization"] == f"Bearer {FAKE_TOKEN}"
+    post = respx.post(f"{BASE_URL}/x").respond(200, json={})
+    await client.post("/x", token=wrap(other))
+    assert post.calls.last.request.headers["authorization"] == f"Bearer {other}"
+
+
+@respx.mock
+async def test_non_string_hint_and_message_are_coerced(client):
+    body = {"error": {"code": "weird", "message": {"a": 1}, "hint": {"b": 2}, "details": None}}
+    respx.get(f"{BASE_URL}/x").respond(400, json=body)
+    with pytest.raises(DeskAPIError) as exc:
+        await client.get("/x")
+    assert exc.value.hint is None
+    assert isinstance(exc.value.message, str) and exc.value.message
+    assert isinstance(describe_error(exc.value), str)
+
+
+@respx.mock
+@pytest.mark.parametrize("status", [204, 200])
+async def test_empty_success_body_returns_none(client, status):
+    respx.get(f"{BASE_URL}/x").respond(status)
+    assert await client.get("/x") is None
+
+
+@respx.mock
+async def test_logs_never_contain_query_or_token(client, caplog):
+    configure_logging("DEBUG")
+    caplog.set_level(logging.DEBUG)
+    respx.get(f"{BASE_URL}/api/v1/orders").respond(200, json={})
+    await client.get("/api/v1/orders", params={"email": "jane.doe@example.com"})
+    respx.get(f"{BASE_URL}/api/v1/orders").respond(500, text="x")
+    with pytest.raises(DeskAPIUnavailableError):
+        await client.get("/api/v1/orders", params={"email": "jane.doe@example.com"})
+    logged = "\n".join(r.getMessage() for r in caplog.records)
+    assert "jane.doe" not in logged
+    assert FAKE_TOKEN not in logged

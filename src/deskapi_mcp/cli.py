@@ -5,7 +5,7 @@ import logging
 import sys
 from collections.abc import Sequence
 
-from deskapi_mcp.config import ConfigError, load_settings
+from deskapi_mcp.config import ConfigError, insecure_url_warning, load_settings
 
 TRANSPORTS = ("stdio",)  # step C6 adds "http"
 
@@ -19,19 +19,30 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    args = build_parser().parse_args(argv)
+def configure_logging(level: str) -> None:
     # stdout is the protocol channel on stdio: all logging goes to stderr.
     logging.basicConfig(
         stream=sys.stderr,
-        level=args.log_level,
+        level=level,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    # Their INFO lines carry full URLs, including query strings (customer emails).
+    for noisy in ("httpx", "httpcore"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    args = build_parser().parse_args(argv)
+    configure_logging(args.log_level)
     try:
         settings = load_settings()
     except ConfigError as exc:
         print(f"deskapi-mcp: configuration error: {exc}", file=sys.stderr)
         raise SystemExit(2) from None
+
+    warning = insecure_url_warning(settings)
+    if warning:
+        logging.getLogger("deskapi_mcp").warning(warning)
 
     from deskapi_mcp.server import create_server
 

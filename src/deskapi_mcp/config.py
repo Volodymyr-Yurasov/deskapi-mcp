@@ -7,6 +7,7 @@ pydantic's default output (which would echo the offending input value).
 import os
 import re
 from collections.abc import Mapping
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, ValidationError, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -24,15 +25,30 @@ class Settings(BaseSettings):
 
     deskapi_url: str = Field(DEFAULT_URL, validation_alias="DESKAPI_URL")
     deskapi_token: SecretStr = Field(SecretStr(""), validation_alias="DESKAPI_TOKEN")
-    connect_timeout: float = Field(3.0, gt=0, validation_alias="DESKAPI_CONNECT_TIMEOUT")
-    request_timeout: float = Field(15.0, gt=0, validation_alias="DESKAPI_REQUEST_TIMEOUT")
+    connect_timeout: float = Field(
+        3.0, gt=0, allow_inf_nan=False, validation_alias="DESKAPI_CONNECT_TIMEOUT"
+    )
+    request_timeout: float = Field(
+        15.0, gt=0, allow_inf_nan=False, validation_alias="DESKAPI_REQUEST_TIMEOUT"
+    )
 
     @field_validator("deskapi_url")
     @classmethod
     def _check_url(cls, v: str) -> str:
         v = v.strip().rstrip("/")
-        if not re.fullmatch(r"https?://[^\s/]+(/[^\s]*)?", v):
-            raise ValueError("DESKAPI_URL must be an http(s) URL such as http://127.0.0.1:8010")
+        msg = "DESKAPI_URL must be an http(s) URL such as http://127.0.0.1:8010"
+        try:
+            parts = urlsplit(v)
+            host = parts.hostname
+            parts.port  # noqa: B018 - raises ValueError on a bad port
+        except ValueError:
+            raise ValueError(msg) from None
+        if parts.scheme not in ("http", "https") or not host:
+            raise ValueError(msg)
+        if parts.username is not None or parts.password is not None:
+            raise ValueError("DESKAPI_URL must not contain credentials (user:password@).")
+        if parts.query or parts.fragment:
+            raise ValueError("DESKAPI_URL must not contain a query string or fragment.")
         return v
 
     @field_validator("deskapi_token", mode="after")
@@ -67,3 +83,13 @@ def load_settings(environ: Mapping[str, str] | None = None) -> Settings:
             field = ".".join(str(p) for p in err["loc"])
             messages.append(msg if msg.startswith("DESKAPI_") else f"{field}: {msg}")
         raise ConfigError("; ".join(messages)) from None
+
+
+def insecure_url_warning(settings: Settings) -> str | None:
+    """A warning text if the token would travel over plain http to a non-loopback host."""
+    parts = urlsplit(settings.deskapi_url)
+    host = (parts.hostname or "").lower()
+    loopback = host in ("localhost", "::1") or host.startswith("127.")
+    if parts.scheme == "http" and not loopback:
+        return "DESKAPI_URL uses plain http to a non-loopback host: the token is sent unencrypted."
+    return None

@@ -1,6 +1,6 @@
 import pytest
 
-from deskapi_mcp.config import ConfigError, Settings, load_settings
+from deskapi_mcp.config import ConfigError, Settings, insecure_url_warning, load_settings
 
 from .conftest import FAKE_TOKEN
 
@@ -63,3 +63,43 @@ def test_token_not_in_repr_or_str():
     assert FAKE_TOKEN not in repr(s)
     assert FAKE_TOKEN not in str(s)
     assert FAKE_TOKEN not in s.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://user:pw-secret@host.test",
+        "http://user@host.test",
+        "http://host.test/?a=1",
+        "http://host.test/#frag",
+        "http://host.test:notaport",
+    ],
+)
+def test_url_rejects_userinfo_query_fragment(url):
+    with pytest.raises(ConfigError, match="DESKAPI_URL") as exc:
+        load_settings({"DESKAPI_TOKEN": FAKE_TOKEN, "DESKAPI_URL": url})
+    assert "pw-secret" not in str(exc.value)
+    assert "user" not in str(exc.value).replace("user:password@", "")
+
+
+@pytest.mark.parametrize("name", ["DESKAPI_CONNECT_TIMEOUT", "DESKAPI_REQUEST_TIMEOUT"])
+@pytest.mark.parametrize("bad", ["0", "-1", "inf", "nan"])
+def test_timeouts_reject_bad_values(name, bad):
+    with pytest.raises(ConfigError, match=name):
+        load_settings({"DESKAPI_TOKEN": FAKE_TOKEN, name: bad})
+
+
+@pytest.mark.parametrize(
+    ("url", "warns"),
+    [
+        ("http://127.0.0.1:8010", False),
+        ("http://localhost:8010", False),
+        ("http://[::1]:8010", False),
+        ("https://deskapi.example.com", False),
+        ("http://deskapi.example.com", True),
+        ("http://10.0.0.5:8010", True),
+    ],
+)
+def test_insecure_url_warning(url, warns):
+    s = load_settings({"DESKAPI_TOKEN": FAKE_TOKEN, "DESKAPI_URL": url})
+    assert (insecure_url_warning(s) is not None) is warns
