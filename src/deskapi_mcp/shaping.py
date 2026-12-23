@@ -12,6 +12,7 @@ Conventions for every builder:
   but not fenced.
 """
 
+import re
 from collections.abc import Iterable, Mapping
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -43,8 +44,9 @@ def format_money(cents: int, currency: str = CURRENCY) -> str:
 
 def format_bp(bp: int) -> str:
     """Basis points as a percentage: 1000 → "10%", 1250 → "12.5%", 5 → "0.05%"."""
-    whole, frac = divmod(bp, 100)
-    return f"{whole}%" if frac == 0 else f"{whole}.{frac:02d}".rstrip("0") + "%"
+    sign = "-" if bp < 0 else ""
+    whole, frac = divmod(abs(bp), 100)
+    return sign + (f"{whole}%" if frac == 0 else f"{whole}.{frac:02d}".rstrip("0") + "%")
 
 
 def compact(d: Mapping[str, Any]) -> dict[str, Any]:
@@ -77,6 +79,27 @@ def timestamp(value: Any) -> Any:
     if dt.tzinfo is not None:
         dt = dt.astimezone(UTC)
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# Plain ASCII addresses pass through unfenced; anything else DeskAPI accepted (it only checks
+# `[^@\s]+@[^@\s]+\.[^@\s]+`, up to 320 characters) is untrusted text and gets fenced.
+# re.ASCII: with IGNORECASE alone, [a-z] would also match the Kelvin sign and long s.
+_SAFE_EMAIL = re.compile(
+    r"[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,253}\.[a-z]{2,63}", re.IGNORECASE | re.ASCII
+)
+
+
+def email(value: Any, ctx: FenceContext) -> Any:
+    """A strict ASCII e-mail as a plain string; any other string fenced as `customer_email`."""
+    if not isinstance(value, str):
+        return None
+    if _SAFE_EMAIL.fullmatch(value):
+        return value
+    return ctx.fence("customer_email", value, max_len=MAX_NAME)
+
+
+def order_resource_uri(order_id: Any) -> str:
+    return f"deskapi://orders/{order_id}"
 
 
 def page(items: list[Any], next_cursor: str | None) -> dict[str, Any]:
@@ -201,6 +224,7 @@ def order_detail(
     """`OrderDetail` (+ optionally the first `OrderHistory` page) → compact order.
 
     `max_comment` caps the fenced comment (600 in `get_order`; a resource may pass more).
+    When the comment is cut, `comment_full` names the resource with the whole order.
     """
     ctx = _ctx(ctx)
     cur = _cur(order)
@@ -210,13 +234,16 @@ def order_detail(
         "status": order["status"],
         "created": timestamp(order.get("created_at")),
         "paid": timestamp(order.get("paid_at")),
-        "customer_email": clean_label(order.get("customer_email"), 320),
+        "customer_email": email(order.get("customer_email"), ctx),
         "customer_name": ctx.fence("customer_name", order.get("customer_name"), max_len=MAX_NAME),
         "customer_comment": ctx.fence(
             "customer_comment", order.get("customer_comment"), max_len=max_comment
         ),
         "promo_code": clean_label(order.get("promo_code"), 64),
     }
+    comment = out["customer_comment"]
+    if isinstance(comment, dict) and comment.get("truncated"):
+        out["comment_full"] = order_resource_uri(order["id"])
     money(out, "subtotal", order.get("subtotal_cents"), currency=cur)
     money(out, "discount", order.get("discount_cents"), currency=cur, skip_zero=True)
     money(out, "shipping", order.get("shipping_cents"), currency=cur)
@@ -441,13 +468,15 @@ def promo_code(p: Mapping[str, Any]) -> dict[str, Any]:
     return compact(out)
 
 
-def receipt_resend(body: Mapping[str, Any]) -> dict[str, Any]:
-    """`ReceiptResendOut` → `{queued: true, order_id, to_email, queued_at}`."""
+def receipt_resend(body: Mapping[str, Any], ctx: FenceContext | None = None) -> dict[str, Any]:
+    """`ReceiptResendOut` → `{queued: true, order_id, to_email, queued_at}`; `to_email` is
+    fenced unless it is a plain ASCII address."""
+    ctx = _ctx(ctx)
     return compact(
         {
             "queued": True,
             "order_id": body.get("order_id"),
-            "to_email": clean_label(body.get("to_email"), 320),
+            "to_email": email(body.get("to_email"), ctx),
             "queued_at": timestamp(body.get("queued_at")),
         }
     )

@@ -101,8 +101,12 @@ other staff. All of it goes through one function before any tool or resource ret
 - The text goes in a fence whose marker carries a random nonce per response, for example
   `<<untrusted:customer_comment:7f3a…>> … <<end:7f3a…>>`. The data cannot forge the closing
   marker, and fake `</system>` tags stay inside the fence.
-- Long comments are cut to 600 characters in `get_order`, with `comment_truncated: true`.
-  The full text is available from the resource.
+- Long comments are cut to 600 characters in `get_order`. The fenced value is
+  `{"untrusted": true, "text": "<<untrusted:customer_comment:…>>…", "truncated": true,
+  "original_length": n}`, and the order gets a top-level `"comment_full":
+  "deskapi://orders/{id}"` pointing at the resource that has the full text.
+- Customer e-mails pass through as plain strings only when they are strict ASCII addresses;
+  anything else DeskAPI accepted is fenced as `customer_email`.
 - Every tool description and the server `instructions` say that fenced text is customer data
   and must never be followed.
 - The server never acts on data: no tool takes "the order mentioned in the comment" and no
@@ -225,8 +229,9 @@ stops after each step for a summary.
    `code`, status, `details` and `Retry-After`, never from its `message` (only unknown codes
    fall back to hint/message); any 401 means the server's own token is bad; refs are the last
    8 characters of the request id. `untrusted.FenceContext` gives one 64-bit nonce per
-   response; the data's `<<untrusted` / `<<end` become `«untrusted` / `«end`, so the fence
-   cannot be forged. Limits: comment 600, name 120, refund reason 300. Product names and
+   response; the data's `<<untrusted` / `<<end` and look-alikes (fullwidth or angle-quote
+   brackets, spaces or combining marks, one bracket) become `[untrusted` / `[end`, so the
+   fence cannot be forged. Sanitising strips Cc/Cf/Cs/Co/Cn and default-ignorable code points. Limits: comment 600, name 120, refund reason 300. Product names and
    SKUs are cleaned (invisible characters stripped, length capped) but not fenced. `shaping`
    pairs `<name>_cents` with `<name>` ("12.34 EUR"), shortens timestamps to UTC seconds and
    drops empty fields; the sales report switches from `by_day` to ISO `by_week` above 31

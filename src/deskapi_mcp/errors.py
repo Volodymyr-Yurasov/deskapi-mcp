@@ -12,6 +12,7 @@ a tool to get an `isError: true` result).
 
 import re
 from collections.abc import Callable
+from datetime import date
 from typing import Any
 
 from mcp.server.mcpserver.exceptions import ToolError
@@ -198,13 +199,41 @@ def _promo(what: str, then: str) -> Callable[[DeskAPIError], str]:
     return render
 
 
+SALES_REPORT_MAX_DAYS = 366
+
+
+def _date(exc: DeskAPIError, key: str) -> date | None:
+    v = _detail(exc, key)
+    if not isinstance(v, str):
+        return None
+    try:
+        return date.fromisoformat(v[:10])
+    except ValueError:
+        return None
+
+
 def _date_range(exc: DeskAPIError) -> str:
-    a, b = _str(exc, "date_from"), _str(exc, "date_to")
-    got = f" (got {a} to {b})" if a and b else ""
+    a, b = _date(exc, "date_from"), _date(exc, "date_to")
+    if a is None or b is None:
+        return (
+            "The date range is invalid. Check date_from and date_to (inclusive whole UTC days) "
+            "and retry."
+        )
+    got = f" (got {a.isoformat()} to {b.isoformat()})"
+    if a > b:
+        return (
+            f"The date range is reversed{got}: date_from must be on or before date_to. Swap "
+            "them and retry."
+        )
+    if (b - a).days + 1 > SALES_REPORT_MAX_DAYS:
+        return (
+            f"The date range is too long{got}: a sales report covers at most "
+            f"{SALES_REPORT_MAX_DAYS} days (inclusive whole UTC days). Split the period into "
+            "shorter ranges."
+        )
     return (
-        f"The date range is invalid{got}: date_from must be on or before date_to, and a sales "
-        "report covers at most 366 days. Both dates are inclusive whole UTC days; swap them or "
-        "split the period."
+        f"The date range is invalid{got}. Check date_from and date_to (inclusive whole UTC "
+        "days) and retry."
     )
 
 
@@ -373,14 +402,17 @@ def _fallback(exc: DeskAPIError) -> str:
     return _with_ref(text, exc.request_id)
 
 
+_MAYBE_APPLIED = (
+    "If this was a change (refund, receipt, promo code), check its current state before "
+    "retrying; otherwise retry shortly."
+)
 _UNAVAILABLE = {
-    "timeout": (
-        "DeskAPI did not respond in time. If this was a change (refund, receipt, promo code), "
-        "check its current state before retrying; otherwise retry shortly."
-    ),
+    # The request may have reached DeskAPI and been applied: say so.
+    "timeout": f"DeskAPI did not respond in time. {_MAYBE_APPLIED}",
+    "server_error": f"DeskAPI had an internal error. {_MAYBE_APPLIED}",
+    "bad_response": f"DeskAPI returned an unreadable response. {_MAYBE_APPLIED}",
+    # Connection failed: nothing reached DeskAPI.
     "unreachable": "DeskAPI is unreachable right now. Retry in a minute.",
-    "server_error": "DeskAPI had an internal error. Retry later.",
-    "bad_response": "DeskAPI returned an unreadable response.",
 }
 
 

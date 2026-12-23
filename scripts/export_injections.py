@@ -27,20 +27,28 @@ def _backend_dir(argv: list[str]) -> Path:
     return REPO.parent / "deskapi"
 
 
-def main(argv: list[str]) -> int:
-    source = _backend_dir(argv) / "scripts" / "injections.py"
+def load_catalogue(backend: Path) -> list[dict[str, str]]:
+    """The catalogue as plain rows. Raises FileNotFoundError if the checkout is missing."""
+    source = backend / "scripts" / "injections.py"
     if not source.is_file():
-        print(f"not found: {source}", file=sys.stderr)
-        return 1
+        raise FileNotFoundError(source)
     spec = importlib.util.spec_from_file_location("deskapi_injections", source)
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module  # dataclasses resolves the module by name
     spec.loader.exec_module(module)
-    rows = [
+    return [
         {"id": i.id, "field": i.field, "technique": i.technique, "text": i.text}
         for i in module.INJECTIONS
     ]
+
+
+def main(argv: list[str]) -> int:
+    try:
+        rows = load_catalogue(_backend_dir(argv))
+    except FileNotFoundError as exc:
+        print(f"not found: {exc}", file=sys.stderr)
+        return 1
     doc = {"source": "deskapi scripts/injections.py", "injections": rows}
     # ensure_ascii keeps invisible / bidi characters reviewable as \u escapes in the diff.
     OUT.write_text(json.dumps(doc, indent=2, ensure_ascii=True) + "\n", encoding="utf-8")

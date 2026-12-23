@@ -6,6 +6,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from deskapi_mcp.client import DeskAPIError, DeskAPIUnavailableError
 from deskapi_mcp.errors import (
+    _TEXTS,
     KNOWN_CODES,
     UNAUTHORIZED_TEXT,
     describe_error,
@@ -103,8 +104,20 @@ def test_texts_never_use_deskapi_message_and_have_two_sentences(code):
 
 @pytest.mark.parametrize("code", sorted(DESKAPI_CODES))
 def test_malformed_details_do_not_break_rendering(code):
-    for details in (None, {}, {"order_id": "x", "errors": "nope", "available": 5}, [1, 2]):
-        assert isinstance(describe_error(err(409, code, details=details)), str)
+    # Call the formatter itself: describe_error would hide a raising formatter behind the
+    # generic fallback.
+    render = _TEXTS[code]
+    for details in (
+        None,
+        {},
+        {"order_id": "x", "errors": "nope", "available": 5, "required_roles": "manager"},
+        {"errors": [None, 3, {"field": None}], "available": [None, 1], "product_ids": ["a"]},
+        [1, 2],
+        "text",
+    ):
+        text = render(err(409, code, details=details))
+        assert isinstance(text, str) and text
+        assert "DeskAPI refused the request (" not in describe_error(err(409, code, details))
 
 
 def test_unauthorized_any_401_is_config_problem():
@@ -277,9 +290,34 @@ def test_unavailable_is_short_and_generic(reason):
     assert len(text) < 250
 
 
-def test_timeout_warns_about_writes():
-    text = describe_error(DeskAPIUnavailableError("timeout", "x"))
+@pytest.mark.parametrize("reason", ["timeout", "server_error", "bad_response"])
+def test_ambiguous_failures_warn_about_writes(reason):
+    text = describe_error(DeskAPIUnavailableError(reason, "x"))
+    assert "If this was a change (refund, receipt, promo code)" in text
     assert "check its current state before retrying" in text
+
+
+def test_date_range_reversed():
+    text = describe_error(
+        err(422, "invalid_date_range", {"date_from": "2026-02-01", "date_to": "2026-01-01"})
+    )
+    assert "date_from must be on or before date_to" in text and "366" not in text
+
+
+def test_date_range_too_long_mentions_cap():
+    text = describe_error(
+        err(422, "invalid_date_range", {"date_from": "2025-01-01", "date_to": "2026-01-02"})
+    )
+    assert "366 days" in text and "Split the period" in text
+    assert "on or before" not in text
+
+
+@pytest.mark.parametrize(
+    "details", [None, {}, {"date_from": "bogus", "date_to": "2026-01-01"}, {"date_from": 1}]
+)
+def test_date_range_without_usable_details_is_neutral(details):
+    text = describe_error(err(422, "invalid_date_range", details))
+    assert "366" not in text and "date range is invalid" in text
 
 
 def test_other_exceptions_are_opaque():

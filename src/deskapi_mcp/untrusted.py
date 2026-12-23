@@ -11,12 +11,14 @@ for the model, it is returned inside a fence whose markers carry a random per-re
 Pipeline (`fence`): sanitise → neutralise marker look-alikes → truncate → wrap.
 
 - Sanitise removes characters a human cannot see but a model can read: Unicode tag
-  characters, zero-width characters, bidi controls, every other Cc/Cf control except `\\n` and
-  `\\t`, variation-selector runs, and invisible Hangul fillers. Text is NOT NFKC-normalised:
+  characters, zero-width characters, bidi controls, other default-ignorable code points, every
+  Cc/Cf/Cs/Co/Cn character except `\\n` and `\\t`, variation-selector runs, and invisible
+  Hangul fillers. Text is NOT NFKC-normalised:
   what is left is exactly what was stored. Line breaks are normalised to `\\n`, runs of more than
   two blank lines are collapsed and the ends are trimmed (these are not counted as removed).
-- Any `<<untrusted` / `<<end` (any case, optional spaces) in the data becomes `«untrusted` /
-  `«end`, so the data can neither close the fence nor open a fake one, whatever the nonce.
+- Any `<<untrusted` / `<<end` in the data, and look-alikes (any case, fullwidth or angle-quote
+  brackets, spaces or combining marks between them, a single bracket), becomes `[untrusted` /
+  `[end`, so the data can neither close the fence nor open a fake one, whatever the nonce.
 - The nonce is 64 random bits from `secrets`; all fields of one response share one
   `FenceContext` and therefore one nonce.
 """
@@ -46,8 +48,11 @@ _NONCE_BYTES = 8
 # Explicitly invisible code points (most are also Cf, listed for clarity and for the few that
 # are not: Hangul fillers are Lo, U+2028/2029 are handled as line breaks).
 _INVISIBLE_RANGES: tuple[tuple[int, int], ...] = (
-    (0xE0000, 0xE007F),  # tag characters
-    (0xE0100, 0xE01EF),  # variation selectors supplement (used to smuggle bytes)
+    (0xE0000, 0xE0FFF),  # tags, variation selectors supplement, reserved default-ignorables
+    (0x034F, 0x034F),  # combining grapheme joiner
+    (0x17B4, 0x17B5),  # khmer inherent vowels
+    (0x180B, 0x180F),  # mongolian free variation selectors, vowel separator
+    (0xFFF0, 0xFFF8),  # reserved specials
     (0x200B, 0x200F),  # zero-width space/non-joiner/joiner, LRM, RLM
     (0x202A, 0x202E),  # bidi embeddings and overrides
     (0x2060, 0x2064),  # word joiner, invisible operators
@@ -59,10 +64,21 @@ _INVISIBLE_RANGES: tuple[tuple[int, int], ...] = (
     (0xFFA0, 0xFFA0),  # halfwidth hangul filler
 )
 _KEEP_CONTROLS = {"\n", "\t"}
+# Cc control, Cf format, Cs lone surrogate (cannot even be encoded as UTF-8), Co private use,
+# Cn unassigned: none of them is visible text.
+_STRIP_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Cn"})
 
 _LINE_BREAKS = re.compile(r"\r\n|[\r\u2028\u2029\x85\x0b\x0c]")
 _BLANK_RUN = re.compile(r"\n(?:[ \t]*\n){3,}")
-_MARKER = re.compile(r"<<(\s*(?:untrusted|end))", re.IGNORECASE)
+# Marker look-alikes: one or two "<"-like brackets (ASCII, fullwidth, small, single/double
+# angle quotes, much-less-than, CJK / math angle brackets), with spaces or combining marks
+# allowed around them, followed by "untrusted" or "end". The brackets are replaced by "[".
+_BRACKETS = "<\uff1c\ufe64\u2039\u00ab\u226a\u3008\u2329\u27e8\u300a"
+_COMBINING = "\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f"
+_MARKER = re.compile(
+    rf"[{_BRACKETS}][\s{_COMBINING}]*(?:[{_BRACKETS}][\s{_COMBINING}]*)?(?=(?:untrusted|end))",
+    re.IGNORECASE,
+)
 
 
 def _is_invisible(cp: int) -> bool:
@@ -85,7 +101,7 @@ def sanitise(text: str) -> tuple[str, int]:
             out.append(ch)
             prev_vs = True  # no base character before a selector right after a break
             continue
-        if _is_invisible(cp) or unicodedata.category(ch) in ("Cc", "Cf"):
+        if _is_invisible(cp) or unicodedata.category(ch) in _STRIP_CATEGORIES:
             removed += 1
             continue
         if _is_bmp_variation_selector(cp):
@@ -104,8 +120,9 @@ def sanitise(text: str) -> tuple[str, int]:
 
 
 def neutralise_markers(text: str) -> tuple[str, int]:
-    """Replace `<<untrusted` / `<<end` look-alikes so data cannot forge a fence marker."""
-    return _MARKER.subn(r"«\1", text)
+    """Replace `<<untrusted` / `<<end` and look-alikes (`＜＜end`, `≪end`, `‹‹end`, `< <end`,
+    …) by `[untrusted` / `[end`, so data cannot forge a fence marker."""
+    return _MARKER.subn("[", text)
 
 
 def truncate(text: str, max_len: int) -> tuple[str, bool]:
