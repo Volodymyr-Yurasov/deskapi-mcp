@@ -725,6 +725,9 @@ def _check_required(value, schema, schemas, path):
     if isinstance(value, dict) and "properties" in schema:
         missing = set(schema.get("required", [])) - set(value)
         assert not missing, f"{path}: missing {sorted(missing)}"
+        if not schema.get("additionalProperties"):
+            extra = set(value) - set(schema["properties"])
+            assert not extra, f"{path}: not in the schema {sorted(extra)}"
         for key, sub in schema["properties"].items():
             if key in value:
                 _check_required(value[key], sub, schemas, f"{path}.{key}")
@@ -748,3 +751,12 @@ def _check_required(value, schema, schemas, path):
 def test_samples_match_openapi_required_keys(name, sample):
     schemas = json.loads(OPENAPI.read_text(encoding="utf-8"))["components"]["schemas"]
     _check_required(sample, {"$ref": f"#/components/schemas/{name}"}, schemas, name)
+
+
+def test_required_check_rejects_invented_keys():
+    if not OPENAPI.is_file():
+        pytest.skip("DeskAPI checkout not next to this repo")
+    schemas = json.loads(OPENAPI.read_text(encoding="utf-8"))["components"]["schemas"]
+    bad = {**ORDER, "items": [{**ORDER["items"][0], "invented": 1}]}
+    with pytest.raises(AssertionError, match="invented"):
+        _check_required(bad, {"$ref": "#/components/schemas/OrderDetail"}, schemas, "x")

@@ -75,14 +75,24 @@ _BLANK_RUN = re.compile(r"\n(?:[ \t]*\n){3,}")
 # allowed around them, followed by "untrusted" or "end". The brackets are replaced by "[".
 _BRACKETS = "<\uff1c\ufe64\u2039\u00ab\u226a\u3008\u2329\u27e8\u300a"
 _COMBINING = "\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f"
+# A double bracket + untrusted/end (whole word) is always neutralised; a single bracket only in
+# the marker shape `untrusted:` / `end:` (also fullwidth / small colon), so prose such as
+# «Endlich», ‹Ende›, <Endnote> or "2 ≪ endpoint" is left alone.
+_GAP = rf"[\s{_COMBINING}]*"
 _MARKER = re.compile(
-    rf"[{_BRACKETS}][\s{_COMBINING}]*(?:[{_BRACKETS}][\s{_COMBINING}]*)?(?=(?:untrusted|end))",
+    rf"[{_BRACKETS}]{_GAP}[{_BRACKETS}]{_GAP}(?=(?:untrusted|end)\b)"
+    rf"|[{_BRACKETS}]{_GAP}(?=(?:untrusted|end)\s*[:\uff1a\ufe55])",
     re.IGNORECASE,
 )
 
 
 def _is_invisible(cp: int) -> bool:
     return any(lo <= cp <= hi for lo, hi in _INVISIBLE_RANGES)
+
+
+def _is_newer_emoji(cp: int, ch: str) -> bool:
+    """Emoji added after this Python's Unicode database are Cn here; keep the emoji blocks."""
+    return 0x1F000 <= cp <= 0x1FAFF and unicodedata.category(ch) == "Cn"
 
 
 def _is_bmp_variation_selector(cp: int) -> bool:
@@ -101,7 +111,9 @@ def sanitise(text: str) -> tuple[str, int]:
             out.append(ch)
             prev_vs = True  # no base character before a selector right after a break
             continue
-        if _is_invisible(cp) or unicodedata.category(ch) in _STRIP_CATEGORIES:
+        if _is_invisible(cp) or (
+            unicodedata.category(ch) in _STRIP_CATEGORIES and not _is_newer_emoji(cp, ch)
+        ):
             removed += 1
             continue
         if _is_bmp_variation_selector(cp):

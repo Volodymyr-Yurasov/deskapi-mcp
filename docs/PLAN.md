@@ -231,7 +231,10 @@ stops after each step for a summary.
    8 characters of the request id. `untrusted.FenceContext` gives one 64-bit nonce per
    response; the data's `<<untrusted` / `<<end` and look-alikes (fullwidth or angle-quote
    brackets, spaces or combining marks, one bracket) become `[untrusted` / `[end`, so the
-   fence cannot be forged. Sanitising strips Cc/Cf/Cs/Co/Cn and default-ignorable code points. Limits: comment 600, name 120, refund reason 300. Product names and
+   fence cannot be forged. Sanitising strips Cc/Cf/Cs/Co/Cn and default-ignorable code points, except Cn in
+   U+1F000–1FAFF (emoji newer than Python's Unicode database). Limitation: other characters
+   assigned after that Unicode version are still stripped as Cn until Python is upgraded.
+   A single look-alike bracket is neutralised only in the marker shape `end:` / `untrusted:`. Limits: comment 600, name 120, refund reason 300. Product names and
    SKUs are cleaned (invisible characters stripped, length capped) but not fenced. `shaping`
    pairs `<name>_cents` with `<name>` ("12.34 EUR"), shortens timestamps to UTC seconds and
    drops empty fields; the sales report switches from `by_day` to ISO `by_week` above 31

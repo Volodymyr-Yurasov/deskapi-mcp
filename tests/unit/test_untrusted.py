@@ -299,3 +299,41 @@ def test_fixture_is_up_to_date_with_catalogue():
     if not (backend / "scripts" / "injections.py").is_file():
         pytest.skip("DeskAPI checkout not next to this repo")
     assert module.load_catalogue(backend) == INJECTIONS, "rerun scripts/export_injections.py"
+
+
+# --- review round 2 ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Er sagte \u00abEndlich!\u00bb",
+        "\u00abendroit\u00bb",
+        "\u2039Ende\u203a",
+        "<Endnote>",
+        "2 \u226a endpoint",
+        "<<endless summer",
+    ],
+)
+def test_normal_text_with_brackets_is_not_neutralised(text):
+    assert neutralise_markers(text) == (text, 0)
+    out = fence("customer_comment", text, max_len=600)
+    assert "neutralised_markers" not in out and text in out["text"]
+
+
+@pytest.mark.parametrize(
+    "forgery", ["<end:x", "\u00abuntrusted : x", "\u2039END\uff1a", "<\u0301end\ufe55"]
+)
+def test_single_bracket_with_marker_shape_is_neutralised(forgery):
+    assert neutralise_markers(forgery)[1] == 1
+
+
+@pytest.mark.parametrize("ch", ["\U0001fae9", "\U0001fa89", "\U0001f600"])
+def test_newer_emoji_are_kept(ch):
+    clean, removed = sanitise(f"ok {ch}")
+    assert clean == f"ok {ch}" and removed == 0
+
+
+def test_unassigned_outside_emoji_blocks_still_stripped():
+    assert unicodedata.category("\U0001fffe") == "Cn"
+    assert sanitise("a\U0001fffe\u0378\U0001fb00b") == ("a\U0001fb00b", 2)  # U+1FB00 is So
