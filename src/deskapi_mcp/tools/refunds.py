@@ -346,7 +346,8 @@ def register(
             out["refunds_left_in_window"] = max(0, limiter.limit - limiter.used(user_id))
             out["next_step"] = (
                 "Refund made. Tell the staff member the amount and the order status after it; "
-                "reply templates refund-approved / refund-partial fit the customer reply."
+                "reply templates deskapi://templates/refund-approved and "
+                "deskapi://templates/refund-partial fit the customer reply."
             )
             if real_amount != confirm_amount_cents:
                 differs = (

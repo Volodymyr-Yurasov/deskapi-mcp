@@ -112,7 +112,7 @@ def _refund_limit(exc: DeskAPIError) -> str:
     return (
         f"{amount} is over the support limit{cap} per refund; nothing was refunded. Do not "
         "split it into smaller refunds. Escalate to a manager, who can make this refund, and "
-        "tell the customer it has been escalated (reply template: refund-over-limit)."
+        "tell the customer it has been escalated (reply template: deskapi://templates/refund-over-limit)."
     )
 
 

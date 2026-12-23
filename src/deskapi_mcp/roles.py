@@ -21,3 +21,18 @@ TOOL_ROLES: Final[dict[str, frozenset[str]]] = {
 
 def roles_for(tool: str) -> frozenset[str]:
     return TOOL_ROLES[tool]
+
+
+# Resources and prompts (C5). Metadata for the C6 filter, like TOOL_ROLES.
+RESOURCE_ROLES: Final[dict[str, frozenset[str]]] = {
+    "deskapi://orders/{order_id}": ALL_ROLES,
+    "deskapi://policies/refunds": ALL_ROLES,
+    "deskapi://templates": ALL_ROLES,
+    "deskapi://templates/{name}": ALL_ROLES,
+}
+
+PROMPT_ROLES: Final[dict[str, frozenset[str]]] = {
+    "investigate_double_charge": frozenset({"support", "manager"}),  # may end in refund_order
+    "weekly_manager_report": frozenset({"analyst", "manager"}),  # needs get_sales_report
+    "answer_customer_question": ALL_ROLES,
+}

@@ -1,13 +1,14 @@
 """`search_orders`, `get_order`, `explain_price`."""
 
 import asyncio
+from functools import partial
 from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver import MCPServer
 from pydantic import Field
 
 from deskapi_mcp import shaping
-from deskapi_mcp.untrusted import FENCE_NOTE, FenceContext
+from deskapi_mcp.untrusted import FENCE_NOTE, MAX_COMMENT, FenceContext
 
 from ._common import (
     DEFAULT_PAGE,
@@ -27,6 +28,23 @@ OrderStatus = Literal["pending", "paid", "partially_refunded", "refunded", "canc
 OrderId = Annotated[
     int, Field(ge=1, le=MAX_ID, description="DeskAPI order id (the numeric `id`, not DA-…).")
 ]
+
+
+async def fetch_order(
+    call: Call, order_id: int, *, max_comment: int = MAX_COMMENT
+) -> dict[str, Any]:
+    """The order and its first history page as one compact, fenced dict (one FenceContext).
+    Shared by `get_order` and the `deskapi://orders/{order_id}` resource."""
+    order, history = await asyncio.gather(
+        call("GET", f"/api/v1/orders/{order_id}"),
+        call("GET", f"/api/v1/orders/{order_id}/history", params={"limit": HISTORY_LIMIT}),
+        return_exceptions=True,
+    )
+    for result in (order, history):
+        if isinstance(result, BaseException):
+            raise result
+    detail = partial(shaping.order_detail, max_comment=max_comment)
+    return build(detail, order, history, FenceContext())
 
 
 def register(server: MCPServer, call: Call) -> None:
@@ -97,15 +115,7 @@ def register(server: MCPServer, call: Call) -> None:
         ),
     )
     async def get_order(order_id: OrderId) -> dict[str, Any]:
-        order, history = await asyncio.gather(
-            call("GET", f"/api/v1/orders/{order_id}"),
-            call("GET", f"/api/v1/orders/{order_id}/history", params={"limit": HISTORY_LIMIT}),
-            return_exceptions=True,
-        )
-        for result in (order, history):
-            if isinstance(result, BaseException):
-                raise result
-        return build(shaping.order_detail, order, history, FenceContext())
+        return await fetch_order(call, order_id)
 
     @server.tool(
         title="Explain price",

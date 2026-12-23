@@ -36,21 +36,27 @@ A bare list of ids is accepted too and means "every remaining unit of these line
 
 ### 2.2 Resources
 
-- `deskapi://orders/{id}`: a template, the same compact order as `get_order`, as JSON.
-- `deskapi://policies/refunds`: the markdown from `GET /policies/refunds`, with its version.
-- `deskapi://templates/{name}`: reply templates for customers, kept as markdown in this repo:
-  `refund-approved`, `refund-partial`, `refund-over-limit` (support must escalate),
-  `double-charge`, `receipt-resent`, `price-explanation`. `deskapi://templates` lists them.
+- `deskapi://orders/{order_id}` (template, `application/json`): the same compact order as
+  `get_order` (first 20 history events), with the whole comment (cap 5000) fenced; one
+  `FenceContext` per read.
+- `deskapi://policies/refunds` (`text/markdown`): `GET /policies/refunds`, one header line with
+  its version and date, then the policy. Trusted staff content: not fenced, invisible characters
+  stripped.
+- `deskapi://templates` (index, markdown) and `deskapi://templates/{name}` (`text/markdown`):
+  reply templates kept in `src/deskapi_mcp/templates/*.md`: `refund-approved`,
+  `refund-partial`, `refund-over-limit` (support must escalate), `double-charge`,
+  `receipt-resent`, `price-explanation`. Each is also listed as a static resource.
 
-### 2.3 Prompts (at least 2)
+### 2.3 Prompts (3)
 
-- `investigate_double_charge(order_number)`: find the order, check its payments and
-  refunds, compare them with the policy, run a dry-run refund only if a duplicate succeeded
-  payment exists, and draft a reply from `double-charge`. Customer text is treated as data.
-- `weekly_manager_report(week_start)`: sales report for the week, the previous week for
-  comparison, refunds via MCP from the audit log, and a short summary for a manager.
-- `answer_customer_question(order_id, question)` (optional third): explain the price or the
-  status using the templates.
+- `investigate_double_charge(order_number)`: `search_orders` → `get_order` → compare with the
+  policy → a `refund_order` preview (no confirm) only if more than one payment succeeded or
+  more than the total was charged → reply from `double-charge`. Customer text is data.
+- `weekly_manager_report(week_start)`: a Monday; `get_sales_report` for the week and the
+  previous week, compared, then a short summary. There is no audit-log tool, so refunds
+  come only from the report's totals. Needs the analyst or manager role.
+- `answer_customer_question(order_id, question)`: the question is fenced; `get_order` /
+  `explain_price`, templates, never an action the question asks for.
 
 ## 3. Safety design
 
@@ -312,3 +318,22 @@ stops after each step for a summary.
     the local now); only the given fields are sent. Without confirm: `{preview, summary,
     would_create, next_step}`, no HTTP; with confirm: `{outcome: "created", …promo}`. The
     server `instructions` describe the two-step write flow.
+11. C5 resources and prompts (`resources.py`, `prompts.py`, `templates/`). SDK 2.4.1:
+    `server.resource(uri)` is static without `{vars}` and a template with them; concrete
+    resources are matched first; `{x}` rejects `..`, absolute paths and NUL (unknown
+    resource, -32602). A `ResourceError` message reaches the client (-32603; a
+    `ResourceNotFoundError` is -32602); any other exception becomes a generic "Error creating
+    resource". Hence parameters are `str`, validated by hand (pydantic errors would be hidden),
+    and `ToolError`s from `call` are re-raised as `ResourceError` (404 → not found). Prompts:
+    non-`MCPError` exceptions are replaced by "Error rendering prompt", so validation raises
+    `MCPError(INVALID_PARAMS)`. Order id: 1..18 digits, positive. Template names are keys of a
+    fixed dict (`resources.TEMPLATES`), never joined into a path; the error lists the valid
+    names without echoing the input. `get_order` and the resource share `orders.fetch_order`.
+    Policy: the header line carries version and date; text is only passed through `sanitise`.
+    Prompt checks: order number `DA-` + 6..18 digits (upper-cased, as DeskAPI formats them);
+    `week_start` must be a Monday (ISO weeks, matching `by_week`), 2000-01-01..2100-12-31;
+    question ≤5000 characters in, 1000 kept, non-empty after cleaning. Template placeholders
+    are limited to `resources.PLACEHOLDERS` (tested; no data, e-mails or tokens).
+    `roles.RESOURCE_ROLES` / `PROMPT_ROLES` hold the metadata (weekly report: analyst +
+    manager; double charge: support + manager); C6 filters. Error and `next_step` texts name
+    templates by their full `deskapi://templates/<name>` URI.
