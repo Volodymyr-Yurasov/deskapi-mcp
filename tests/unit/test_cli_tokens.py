@@ -33,8 +33,11 @@ def dk_file(tmp_path):
     return p
 
 
-def add(dk_file, name="alice", *extra):
-    cli.main(["tokens", "add", "--name", name, "--deskapi-token-file", str(dk_file), *extra])
+def add(dk_file, name="alice", *extra, verify=False):
+    """`tokens add`; verification (the default) is skipped unless `verify`."""
+    flags = [] if verify else ["--no-verify"]
+    argv = ["tokens", "add", "--name", name, "--deskapi-token-file", str(dk_file)]
+    cli.main([*argv, *flags, *extra])
 
 
 def test_add_prints_token_once_and_stores_only_its_hash(reg, dk_file, capsys):
@@ -51,7 +54,7 @@ def test_add_prints_token_once_and_stores_only_its_hash(reg, dk_file, capsys):
 
 def test_add_from_stdin(reg, monkeypatch, capsys):
     monkeypatch.setattr("sys.stdin", io.StringIO(DK))
-    cli.main(["tokens", "add", "--name", "bob", "--deskapi-token-file", "-"])
+    cli.main(["tokens", "add", "--name", "bob", "--deskapi-token-file", "-", "--no-verify"])
     assert MCP_TOKEN_RE.fullmatch(capsys.readouterr().out.strip())
     assert read_registry(reg)[0].deskapi_token.get_secret_value() == DK
 
@@ -78,7 +81,7 @@ def test_add_verify_checks_me_with_that_token(reg, dk_file, respx_mock, capsys):
     me = respx_mock.get(f"{BASE_URL}/api/v1/me").respond(
         200, json={"id": 5, "role": "support", "email": "a@x.test", "full_name": "A"}
     )
-    add(dk_file, "alice", "--verify")
+    add(dk_file, "alice", verify=True)
     out, err = capsys.readouterr()
     assert me.calls.last.request.headers["authorization"] == f"Bearer {DK}"
     assert "role support" in err and MCP_TOKEN_RE.fullmatch(out.strip())
@@ -89,7 +92,7 @@ def test_add_verify_failure_writes_nothing(reg, dk_file, respx_mock, capsys):
         401, json={"error": {"code": "unauthorized", "message": "m"}}
     )
     with pytest.raises(SystemExit) as exc:
-        add(dk_file, "alice", "--verify")
+        add(dk_file, "alice", verify=True)
     out, err = capsys.readouterr()
     assert exc.value.code == 1 and out == "" and "refused the token" in err and DK not in err
     assert not reg.exists()
@@ -119,7 +122,17 @@ def test_revoke_unknown_is_error(reg, dk_file, capsys):
 def test_tokens_file_option_overrides_env(reg, dk_file, tmp_path, capsys):
     other = tmp_path / "other.json"
     cli.main(
-        ["tokens", "--file", str(other), "add", "--name", "x", "--deskapi-token-file", str(dk_file)]
+        [
+            "tokens",
+            "--file",
+            str(other),
+            "add",
+            "--name",
+            "x",
+            "--deskapi-token-file",
+            str(dk_file),
+            "--no-verify",
+        ]
     )
     assert other.exists() and not reg.exists()
 
@@ -185,3 +198,25 @@ def test_registry_json_shape(reg, dk_file, capsys):
     data = json.loads(reg.read_text())
     assert data["tokens"][0]["revoked_at"] is None
     assert data["tokens"][0]["id"].startswith("tok_")
+
+
+def test_add_verifies_by_default(reg, dk_file, respx_mock, capsys):
+    me = respx_mock.get(f"{BASE_URL}/api/v1/me").respond(
+        200, json={"id": 5, "role": "analyst", "email": "a@x.test", "full_name": "A"}
+    )
+    cli.main(["tokens", "add", "--name", "alice", "--deskapi-token-file", str(dk_file)])
+    out, err = capsys.readouterr()
+    assert me.call_count == 1 and "role analyst" in err and MCP_TOKEN_RE.fullmatch(out.strip())
+
+
+def test_add_no_verify_makes_no_request(reg, dk_file, respx_mock, capsys):
+    anything = respx_mock.route().respond(500)
+    add(dk_file)
+    assert not anything.called and MCP_TOKEN_RE.fullmatch(capsys.readouterr().out.strip())
+
+
+@pytest.mark.parametrize("host", ["::1", "[::1]"])
+def test_http_ipv6_host_binds_without_brackets(reg, dk_file, fake_uvicorn, host):
+    add(dk_file)
+    cli.main(["--transport", "http", "--host", host])
+    assert fake_uvicorn["kw"]["host"] == "::1"

@@ -3,6 +3,7 @@ against `http_app`, DeskAPI mocked with respx (httpx). Bearer auth, Origin/Host 
 per-user identity, no token passthrough."""
 
 import asyncio
+import hashlib
 import json
 import logging
 from contextlib import asynccontextmanager
@@ -63,6 +64,11 @@ class Env:
             refund_limiter=self.limiter,
         )
         self.app = http_app(self.server, self.settings)
+
+    def key(self, role):
+        """The /me cache key: token id + fingerprint of the mapped DeskAPI token."""
+        fp = hashlib.sha256(USERS[role]["dk"].encode()).hexdigest()[:16]
+        return f"mcp:{self.ids[role]}:{fp}"
 
     def http(self, token=None, **headers):
         if token is not None:
@@ -238,6 +244,99 @@ async def test_origin_and_host_checks(env, deskapi, headers, status):
     assert r.status_code == status
 
 
+@pytest.mark.parametrize(
+    ("headers", "status"),
+    [({"Origin": "https://evil.example"}, 403), ({"Host": "evil.example"}, 421)],
+)
+@pytest.mark.parametrize("token", ["none", "bad", "good"])
+async def test_host_origin_checked_before_auth(env, deskapi, monkeypatch, headers, status, token):
+    """A bad Origin is 403 (bad Host 421) whatever the bearer, and the registry is not even
+    consulted."""
+    looked = []
+    monkeypatch.setattr(TokenRegistry, "lookup", lambda self, t: looked.append(1) or (None, "x"))
+    bearer = {"none": None, "bad": "mcp_" + "x" * 43, "good": env.tokens["manager"]}[token]
+    async with env.http(bearer) as h:
+        r = await h.post("/mcp", json=LIST, headers={**ACCEPT, **headers})
+    assert r.status_code == status and "www-authenticate" not in r.headers
+    assert looked == [] and deskapi.seen == []
+
+
+@pytest.mark.parametrize(
+    ("headers", "status"),
+    [
+        ({}, 200),
+        ({"Origin": "http://localhost:6274"}, 200),
+        ({"Origin": "https://evil.example"}, 403),
+        ({"Host": "evil.example"}, 421),
+    ],
+)
+async def test_healthz_checks_host_and_origin(env, deskapi, headers, status):
+    async with env.http() as h:
+        r = await h.get("/healthz", headers=headers)
+    assert r.status_code == status
+
+
+async def test_subscriptions_listen_not_served(env, deskapi):
+    body = {"jsonrpc": "2.0", "id": 1, "method": "subscriptions/listen", "params": {}}
+    async with env.http(env.tokens["manager"]) as h:
+        r = await h.post("/mcp", json=body, headers=ACCEPT)
+    assert r.json()["error"]["code"] == -32601
+
+
+async def test_edited_registry_entry_never_reuses_the_cached_user(env, deskapi):
+    """Re-pointing a token id at another DeskAPI token changes its /me cache key."""
+    async with env.client(env.tokens["support"]) as c:
+        assert "refund_order" in {t.name for t in (await c.list_tools()).tools}
+    data = json.loads(env.path.read_text())
+    entry = next(t for t in data["tokens"] if t["id"] == env.ids["support"])
+    entry["deskapi_token"] = USERS["analyst"]["dk"]
+    tmp = env.path.with_name("edit.tmp")
+    tmp.write_text(json.dumps(data))
+    tmp.chmod(0o600)
+    tmp.replace(env.path)
+    async with env.client(env.tokens["support"]) as c:
+        tools = {t.name for t in (await c.list_tools()).tools}
+    assert tools == visible("analyst")
+    assert deskapi.seen[-1] == f"Bearer {USERS['analyst']['dk']}"
+
+
+async def test_deskapi_cookies_are_never_sent_back(env, respx_mock):
+    sent = []
+
+    def me(request):
+        sent.append(request.headers.get("cookie"))
+        return httpx.Response(
+            200,
+            json={"id": 22, "role": "support", "email": "s@x.test", "full_name": "S"},
+            headers={"Set-Cookie": "session=abc; Path=/"},
+        )
+
+    respx_mock.get(f"{API}/me").mock(side_effect=me)
+    for role in ("support", "manager"):
+        async with env.client(env.tokens[role]) as c:
+            await c.call_tool("whoami", {})
+    assert len(sent) >= 3 and sent == [None] * len(sent)
+
+
+async def test_refusal_and_write_logs_name_the_caller(env, deskapi, caplog):
+    deskapi.post(f"{API}/orders/11/receipt/resend").respond(202, json={"queued": True})
+    with caplog.at_level(logging.INFO, logger="deskapi_mcp.access"):
+        async with env.client(env.tokens["analyst"]) as c:
+            await c.call_tool("resend_receipt", {"order_id": 11})
+        async with env.client(env.tokens["support"]) as c:
+            await c.call_tool("resend_receipt", {"order_id": 11})
+    assert (
+        f"Refused tool resend_receipt for role analyst (analyst-user [{env.key('analyst')}])"
+        in (caplog.text)
+    )
+    assert (
+        f"Write tool resend_receipt by support-user [{env.key('support')}], role support: ok"
+        in (caplog.text)
+    )
+    for secret in [*env.tokens.values(), *(u["dk"] for u in USERS.values())]:
+        assert secret not in caplog.text
+
+
 async def test_non_loopback_bind_keeps_host_check(tmp_path):
     """The SDK would disable DNS-rebinding protection for 0.0.0.0; we keep it."""
     from deskapi_mcp.server import transport_security
@@ -304,9 +403,9 @@ async def test_concurrent_users_never_mix(env, deskapi, caplog):
     # Separate /me cache entries, one per MCP token, each holding its own user. The
     # analyst's was dropped by its refusal (re-read next time).
     cached = {k: v for k, (_, v) in env.cache._entries.items()}
-    assert set(cached) == {f"mcp:{env.ids[r]}" for r in ("support", "manager")}
+    assert set(cached) == {env.key(r) for r in ("support", "manager")}
     for role in ("support", "manager"):
-        user = cached[f"mcp:{env.ids[role]}"]
+        user = cached[env.key(role)]
         assert (user.id, user.role) == (USERS[role]["id"], role)
     # The refunds' idempotency keys differ per DeskAPI user (user id is part of the key).
     assert len({key for _, key in seen_refunds}) == 2

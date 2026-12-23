@@ -19,6 +19,7 @@ after any refusal (the refusal drops the entry). No `list_changed` notification 
 the HTTP transport is stateless and stdio has one user.
 """
 
+import hashlib
 import logging
 import re
 from collections.abc import Callable
@@ -33,7 +34,12 @@ from mcp_types import INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, CallToolR
 
 from deskapi_mcp.auth import MappedAccessToken
 from deskapi_mcp.identity import CurrentUserGetter
-from deskapi_mcp.request_identity import STDIO_IDENTITY, RequestIdentity, identity_scope
+from deskapi_mcp.request_identity import (
+    STDIO_IDENTITY,
+    RequestIdentity,
+    current_identity,
+    identity_scope,
+)
 from deskapi_mcp.roles import PROMPT_ROLES, RESOURCE_ROLES, TOOL_ROLES
 from deskapi_mcp.untrusted import clean_label
 
@@ -56,8 +62,13 @@ def http_identity(ctx: ServerRequestContext[Any, Any]) -> RequestIdentity | None
     token = user.access_token
     if not isinstance(token, MappedAccessToken):
         return None
+    # The key also carries a fingerprint of the mapped DeskAPI token: if the registry entry
+    # is edited to point at another DeskAPI token, the old cached user is never reused.
+    fingerprint = hashlib.sha256(token.deskapi_token.get_secret_value().encode()).hexdigest()
     return RequestIdentity(
-        user_key=f"mcp:{token.token_id}", deskapi_token=token.deskapi_token, label=token.token_name
+        user_key=f"mcp:{token.token_id}:{fingerprint[:16]}",
+        deskapi_token=token.deskapi_token,
+        label=token.token_name,
     )
 
 
@@ -153,9 +164,21 @@ class RoleFilter(MethodMiddleware):
             return _tool_error(str(exc))
         if role not in roles:
             self._current_user.invalidate()  # a just-promoted user is not refused for the TTL
-            logger.info("Refused tool %s for role %s", params.name, clean_label(role, 32))
+            logger.info(
+                "Refused tool %s for role %s (%s)", params.name, clean_label(role, 32), _who()
+            )
             return _tool_error(refusal("tool", params.name, role, roles))
-        return await call_next(ctx, params)
+        result = await call_next(ctx, params)
+        if params.name in WRITE_TOOLS:
+            failed = result.is_error if isinstance(result, CallToolResult) else None
+            logger.info(
+                "Write tool %s by %s, role %s: %s",
+                params.name,
+                _who(),
+                clean_label(role, 32),
+                {True: "error", False: "ok"}.get(failed, "other"),
+            )
+        return result
 
     async def on_read_resource(self, ctx, params, call_next):  # type: ignore[no-untyped-def]
         key = resource_key(str(params.uri))
@@ -180,8 +203,17 @@ class RoleFilter(MethodMiddleware):
             raise MCPError(code=INTERNAL_ERROR, message=str(exc)) from None
         if role not in roles:
             self._current_user.invalidate()
-            logger.info("Refused %s %s for role %s", kind, name, clean_label(role, 32))
+            logger.info("Refused %s %s for role %s (%s)", kind, name, clean_label(role, 32), _who())
             raise MCPError(code=INVALID_PARAMS, message=refusal(kind, name, role, roles))
+
+
+WRITE_TOOLS = frozenset({"refund_order", "resend_receipt", "create_promo_code"})
+
+
+def _who() -> str:
+    """Who is acting, for logs: the token label and user key (never a token value)."""
+    identity = current_identity()
+    return f"{clean_label(identity.label, 64)} [{identity.user_key}]"
 
 
 def _tool_error(text: str) -> CallToolResult:

@@ -120,3 +120,38 @@ def test_refund_rate_limit_default_and_env():
 def test_refund_rate_limit_invalid(value):
     with pytest.raises(ConfigError, match="MCP_REFUND_RATE_LIMIT"):
         load_settings({"DESKAPI_TOKEN": FAKE_TOKEN, "MCP_REFUND_RATE_LIMIT": value})
+
+
+def test_http_mode_drops_deskapi_token():
+    s = load_settings({"DESKAPI_TOKEN": FAKE_TOKEN}, transport="http")
+    assert s.deskapi_token.get_secret_value() == "" and s.transport == "http"
+
+
+async def test_http_mode_client_never_sends_without_a_token():
+    from deskapi_mcp.client import DeskAPIClient
+
+    s = load_settings({"DESKAPI_TOKEN": FAKE_TOKEN}, transport="http")
+    async with DeskAPIClient(s) as client:
+        with pytest.raises(ValueError, match="no DeskAPI token"):
+            await client.get("/api/v1/me", token=None)
+
+
+@pytest.mark.parametrize(
+    ("value", "bind", "url"),
+    [
+        ("127.0.0.1", "127.0.0.1", "127.0.0.1"),
+        ("::1", "::1", "[::1]"),
+        ("[::1]", "::1", "[::1]"),
+        ("0.0.0.0", "0.0.0.0", "0.0.0.0"),
+        ("deskapi-mcp", "deskapi-mcp", "deskapi-mcp"),
+    ],
+)
+def test_mcp_host_forms(value, bind, url):
+    s = load_settings({"MCP_HOST": value}, transport="http")
+    assert (s.mcp_host, s.mcp_host_for_url) == (bind, url)
+
+
+@pytest.mark.parametrize("value", ["[deskapi]", "::zz", "a b", "[::1", ""])
+def test_mcp_host_rejected(value):
+    with pytest.raises(ConfigError, match="MCP_HOST"):
+        load_settings({"MCP_HOST": value}, transport="http")

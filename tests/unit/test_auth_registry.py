@@ -208,3 +208,30 @@ async def test_verifier_maps_and_never_keeps_the_raw_token(path, caplog):
     assert DK_A not in repr(access) and DK_A not in str(access)
     assert token not in caplog.text and DK_A not in caplog.text
     assert "Rejected a bearer token: not an mcp_ token" in caplog.text
+
+
+def test_registry_owned_by_another_user_refused(path, monkeypatch):
+    add_token(path, "alice", DK_A)
+    uid = path.stat().st_uid
+    if uid == 0:
+        pytest.skip("running as root")
+    monkeypatch.setattr(auth.os, "geteuid", lambda: uid + 1)
+    with pytest.raises(RegistryError, match="owned by another user"):
+        TokenRegistry(path)
+
+
+@pytest.mark.parametrize("mode", [0o777, 0o770, 0o702, 0o1777])
+def test_registry_in_shared_writable_directory_refused(path, mode):
+    add_token(path, "alice", DK_A)
+    os.chmod(path.parent, mode)
+    try:
+        with pytest.raises(RegistryError, match="directory"):
+            TokenRegistry(path)
+    finally:
+        os.chmod(path.parent, 0o700)
+
+
+def test_registry_in_readable_directory_ok(path):
+    add_token(path, "alice", DK_A)
+    os.chmod(path.parent, 0o755)
+    TokenRegistry(path)

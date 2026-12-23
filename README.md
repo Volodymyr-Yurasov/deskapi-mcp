@@ -33,15 +33,18 @@ Clients authenticate with tokens issued by this server (`mcp_...`), each mapped 
 DeskAPI user's own `dk_` token. The `mcp_` token is never sent to DeskAPI.
 
 ```bash
-uv run deskapi-mcp tokens add --name alice@example.com --deskapi-token-file dk.txt --verify
-#   prints the new mcp_ token once on stdout (only its sha256 is stored); "-" reads stdin
+uv run deskapi-mcp tokens add --name alice@example.com --deskapi-token-file dk.txt
+#   checks the dk_ token with GET /me (--no-verify skips), prints the new mcp_ token once
+#   on stdout (only its sha256 is stored); "-" reads stdin
 uv run deskapi-mcp tokens list                 # id, name, created, revoked (no tokens)
 uv run deskapi-mcp tokens revoke --name alice@example.com   # or --id tok_...; immediate
 uv run deskapi-mcp --transport http            # POST http://127.0.0.1:8765/mcp, GET /healthz
 ```
 
 Stateless with JSON responses. Missing/unknown/revoked bearer → 401 with
-`WWW-Authenticate: Bearer`; unlisted `Origin` → 403; unlisted `Host` → 421.
+`WWW-Authenticate: Bearer`; unlisted `Origin` → 403 and unlisted `Host` → 421, checked
+before auth on every path. The registry must be 0600, owned by the server's user, in a
+private directory.
 
 ## Develop
 

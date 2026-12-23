@@ -2,7 +2,7 @@
 
     deskapi-mcp [--transport stdio]                      # DESKAPI_TOKEN from the environment
     deskapi-mcp --transport http [--host H] [--port P]   # MCP-issued bearer tokens
-    deskapi-mcp tokens add --name NAME --deskapi-token-file PATH|- [--verify]
+    deskapi-mcp tokens add --name NAME --deskapi-token-file PATH|- [--no-verify]
     deskapi-mcp tokens list
     deskapi-mcp tokens revoke (--id ID | --name NAME)
 
@@ -54,7 +54,12 @@ def build_parser() -> argparse.ArgumentParser:
         required=True,
         help="file holding the user's DeskAPI token (dk_...), or - for stdin",
     )
-    add.add_argument("--verify", action="store_true", help="check the DeskAPI token with /me")
+    add.add_argument(
+        "--verify",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="check the DeskAPI token with GET /me first (default; --no-verify skips it)",
+    )
     actions.add_parser("list", help="list tokens (never shows token values)")
     revoke = actions.add_parser("revoke", help="revoke a token (takes effect at once)")
     which = revoke.add_mutually_exclusive_group(required=True)
@@ -148,7 +153,7 @@ def run_http(settings: Settings) -> None:
     app = http_app(server, settings)
     uvicorn.run(
         app,
-        host=settings.mcp_host,
+        host=settings.mcp_host,  # IPv6 without brackets, as uvicorn binds it
         port=settings.mcp_port,
         log_config=None,
         server_header=False,

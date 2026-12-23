@@ -263,3 +263,47 @@ async def test_promo_tool_keeps_its_own_early_refusal(settings, respx_mock):
     with identity_scope(STDIO_IDENTITY), pytest.raises(ToolError) as exc:
         await fn(code="SAVE10", kind="percent", percent_bp=1000, confirm=True)
     assert "only managers" in str(exc.value).lower() and not promos.called
+
+
+async def test_names_missing_from_roles_py_are_hidden_and_refused(settings):
+    """Fail closed: a tool, prompt or resource template registered without a roles.py
+    entry is listed for nobody and refused, and its handler never runs."""
+    server = server_for(settings, "manager")
+    ran = []
+
+    @server.tool()
+    def unlisted_tool() -> str:
+        ran.append("tool")
+        return "x"
+
+    @server.prompt()
+    def unlisted_prompt() -> str:
+        ran.append("prompt")
+        return "x"
+
+    @server.resource("deskapi://unlisted/{x}")
+    def unlisted_resource(x: str) -> str:
+        ran.append("resource")
+        return "x"
+
+    tools, res, tmpl, prompts = await listing(server)
+    assert "unlisted_tool" not in tools and "unlisted_prompt" not in prompts
+    assert "deskapi://unlisted/{x}" not in tmpl
+    async with Client(server) as c:
+        r = await c.call_tool("unlisted_tool", {})
+        assert r.is_error and "Unknown tool" in r.content[0].text
+        with pytest.raises(MCPError, match="Unknown prompt"):
+            await c.get_prompt("unlisted_prompt", {})
+        with pytest.raises(MCPError, match="Unknown resource"):
+            await c.read_resource("deskapi://unlisted/1")
+    assert ran == []
+
+
+async def test_stdio_logs_name_the_caller(settings, respx_mock, caplog):
+    import logging
+
+    respx_mock.get(f"{API}/me").respond(200, json=me_json("analyst"))
+    with caplog.at_level(logging.INFO, logger="deskapi_mcp.access"):
+        async with Client(create_server(settings)) as c:
+            await c.call_tool("refund_order", CONFIRM)
+    assert "Refused tool refund_order for role analyst (stdio [stdio])" in caplog.text

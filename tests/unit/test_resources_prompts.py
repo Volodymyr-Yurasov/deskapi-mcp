@@ -104,7 +104,11 @@ async def test_list_prompts(server):
 async def test_instructions_mention_resources_and_prompts(server):
     async with Client(server) as c:
         text = c.instructions
-    assert "deskapi://orders/{order_id}" in text and "weekly_manager_report" in text
+    assert "deskapi://orders/{order_id}" in text and "deskapi://templates" in text
+    # Role-neutral: no per-role tool or prompt names (the list is filtered per role).
+    assert "lists for you" in text
+    for name in ("get_sales_report", "weekly_manager_report", "investigate_double_charge"):
+        assert name not in text
 
 
 # --- order resource ---------------------------------------------------------------------------

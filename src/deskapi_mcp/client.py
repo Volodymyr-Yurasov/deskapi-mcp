@@ -10,6 +10,7 @@ Every request carries the bearer token, `X-DeskAPI-Client: mcp` and a fresh
 
 import logging
 import uuid
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from types import TracebackType
 from typing import Any, Self
 
@@ -92,6 +93,9 @@ class DeskAPIClient:
             timeout=httpx.Timeout(settings.request_timeout, connect=settings.connect_timeout),
             transport=transport,
             follow_redirects=False,
+            # One pooled client serves every user over HTTP: never keep cookies, so a
+            # Set-Cookie for one user cannot ride along on another user's request.
+            cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
         )
 
     async def __aenter__(self) -> Self:

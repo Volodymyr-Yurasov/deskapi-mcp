@@ -163,11 +163,15 @@ cover each code.
 - **Streamable HTTP** (`deskapi-mcp --transport http [--host] [--port]`, `MCP_HOST` default
   127.0.0.1, `MCP_PORT` default 8765): `POST /mcp`, stateless, JSON responses (no SSE, no
   session id); `GET /healthz` without auth (no DeskAPI call). Host and `Origin` are checked
-  by the SDK's DNS-rebinding protection, which we always switch on (the SDK would turn it
-  off for a non-loopback bind): loopback values plus `MCP_ALLOWED_HOSTS` /
-  `MCP_ALLOWED_ORIGINS`. A request without `Origin` (non-browser clients) passes; an
-  unlisted `Origin` gets 403, an unlisted `Host` 421. Bearer auth runs first, so a request
-  with neither a valid token nor a valid Origin gets 401.
+  with the SDK's DNS-rebinding protection (`TransportSecurityMiddleware`), always on (the
+  SDK would turn it off for a non-loopback bind): loopback values plus `MCP_ALLOWED_HOSTS`
+  / `MCP_ALLOWED_ORIGINS`. Our outermost ASGI middleware (`server.HostOriginGate`) runs that
+  check for every HTTP request, `/healthz` included, before bearer auth and before the
+  registry is looked at: an unlisted `Origin` gets 403 and an unlisted `Host` 421 whatever
+  the token. A request without `Origin` (non-browser clients) passes. `MCP_HOST` accepts
+  IPv6 with or without brackets and binds it without. `subscriptions/listen` is not served
+  (-32601). The pooled DeskAPI client keeps no cookies, so nothing set for one user rides
+  on another user's request.
 - **Authentication** is a bearer token **issued by the MCP server**: `mcp_` +
   `secrets.token_urlsafe(32)` (43 characters). The registry `MCP_TOKENS_FILE` (default
   `.local/mcp_tokens.json`, git-ignored) is JSON `{version: 1, tokens: [{id, name,
@@ -175,7 +179,8 @@ cover each code.
   file, fsync, rename; a lock file serialises writers). It stores the MCP token only as
   sha256, and the user's own DeskAPI token (created with `make create-token`), which the
   server needs to call DeskAPI as that user. The server refuses to start if the file is
-  missing, invalid, a symlink, or accessible by group/others. The SDK's
+  missing, invalid, a symlink, accessible by group/others, owned by a user other than root
+  or the server's effective uid, or in a directory writable by group/others. The SDK's
   `BearerAuthBackend`/`RequireAuthMiddleware` run our `RegistryTokenVerifier` (format check,
   sha256 lookup, `hmac.compare_digest`, revoked → refused); every failure is the same 401
   with `WWW-Authenticate: Bearer …` and `{"error": "invalid_token", …}`. `AuthSettings` has
@@ -186,8 +191,9 @@ cover each code.
   spec: "MUST NOT accept or transit any other tokens"). The role is always the one DeskAPI
   reports for the mapped user. `DESKAPI_TOKEN` is ignored over HTTP and the DeskAPI client
   has no default token there, so a request can never fall back to an operator's token.
-- CLI: `deskapi-mcp tokens add --name NAME --deskapi-token-file PATH|- [--verify]` prints the
-  new token once on stdout (nothing else there); `tokens list` (no secrets); `tokens revoke
+- CLI: `deskapi-mcp tokens add --name NAME --deskapi-token-file PATH|- [--no-verify]` checks
+  the DeskAPI token with `GET /me` first (unless `--no-verify`) and prints the new token once
+  on stdout (nothing else there); `tokens list` (no secrets); `tokens revoke
   --id|--name`. `--file` overrides `MCP_TOKENS_FILE`.
 - **OAuth (optional, step C9):** Keycloak in Docker as the authorization server, with
   deskapi-mcp as the resource server (RFC 9728 metadata, audience check). Done only if time
@@ -248,7 +254,7 @@ stops after each step for a summary.
 | C4 | Write tools: `refund_order` (preview/confirm, amount match, reason rule, idempotency key, session limit), `resend_receipt`, `create_promo_code` | Opus | Tests: no write without confirm, mismatch → new preview, replay, limit hit, 403/409/429 mapped |
 | C5 | Resources (`orders/{id}`, `policies/refunds`, `templates/*`) and prompts (2–3) | Sonnet | Listed and read through the client; templates contain no customer data |
 | C6 | Roles and HTTP: `/me` role cache, per-role tool list, hidden-tool call refused, Streamable HTTP transport, MCP token registry + `tokens add`, Origin check, `${…}` guard | Opus | Tests per role (analyst sees no `refund_order`, and calling it is refused), bad/missing bearer → 401, no token passthrough; `user_key` and `get_client` come from the same per-request context (see §6 item 10) |
-| C7 | Docker (Dockerfile, compose on DeskAPI's network) and integration tests with the real SDK client over stdio and HTTP against a running, seeded DeskAPI. The tests create their own order, pay it, refund it, and check the audit row `source=mcp` and the injection end-to-end | Opus | `make test-integration` green on both transports |
+| C7 | Docker (Dockerfile, compose on DeskAPI's network) and integration tests with the real SDK client over stdio and HTTP against a running, seeded DeskAPI. The tests create their own order, pay it, refund it, and check the audit row `source=mcp` and the injection end-to-end. Compose: the token registry must be owned by the container's user with mode 0600 in a private directory (set `user:` to the host uid, or copy it at start; Docker secrets mounted 0444 are refused), `MCP_HOST=0.0.0.0`, and `MCP_ALLOWED_HOSTS` for the Host used container-to-container (e.g. `deskapi-mcp:8765`) | Opus | `make test-integration` green on both transports |
 | C8 | Token-size report, `docs/SECURITY.md`, README, `.mcp.json` + `ask` rules in DeskAPI, MCP Inspector check with screenshots (needs you for the browser part), GitHub repo `deskapi-mcp` | Sonnet | Report committed; `claude mcp list` shows `deskapi` from the project scope; screenshots in `docs/inspector/` |
 | C9 | *(optional)* OAuth via Keycloak in Docker | Opus | Only if time remains after C8 |
 
@@ -388,14 +394,17 @@ stops after each step for a summary.
     sets the identity inside the request's own handler chain.
     **Identity:** `identity_middleware` (outermost) resolves one `RequestIdentity` per
     request (stdio: `STDIO_IDENTITY`, key `"stdio"`, token `None` = `DESKAPI_TOKEN`; HTTP:
-    key `mcp:<token id>` and the mapped `dk_` token from `MappedAccessToken`) and sets it in
+    key `mcp:<token id>:<sha256(dk token)[:16]>`, so an edited registry entry never reuses
+    the old cached user, and the mapped `dk_` token from `MappedAccessToken`) and sets it in
     a context variable for the rest of the chain; no identity on an HTTP request → -32600,
     never a fallback. `make_call` sends `identity.deskapi_token` on every DeskAPI request
     and `CurrentUserGetter` keys the `/me` cache by `identity.user_key`: both read the same
     object, so the item-10 pairing problem cannot occur. The refund limiter stays keyed by
     the DeskAPI user id from `/me` (two MCP tokens for one DeskAPI user share a window).
     **Filter:** `RoleFilter(MethodMiddleware)` (inside it) — see §3.1. The tool-level early
-    refusal in `create_promo_code` stays as defence in depth. **Settings:** `MCP_HOST`,
+    refusal in `create_promo_code` stays as defence in depth. Refusals and write-tool calls
+    are logged with the token label and user key (never a token). The server
+    `instructions` are role-neutral ("use what this server lists for you"). **Settings:** `MCP_HOST`,
     `MCP_PORT` (1..65535), `MCP_TOKENS_FILE`, `MCP_ALLOWED_ORIGINS` (`scheme://host[:port|:*]`),
     `MCP_ALLOWED_HOSTS` (`host[:port|:*]`), validated; `load_settings(transport="http")` drops
     `DESKAPI_TOKEN`. `MeCache.put/keys` were added for tests. Tests: per-role visible sets,
@@ -403,5 +412,5 @@ stops after each step for a summary.
     reload, revocation, no secrets in logs/errors), CLI, and HTTP in process (httpx2
     `ASGITransport` + the SDK client; respx for DeskAPI), including three tokens used
     concurrently with `asyncio.gather` (own role list, own `/me`, own data, own rate-limit
-    bucket, DeskAPI sees only the mapped `dk_` tokens). Not done: no owner-uid check on the
-    registry (Docker bind mounts may differ; C7), no rate limit on failed bearer attempts.
+    bucket, DeskAPI sees only the mapped `dk_` tokens). Not done: no rate limit on failed
+    bearer attempts.

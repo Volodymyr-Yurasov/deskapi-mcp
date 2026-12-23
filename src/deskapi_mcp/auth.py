@@ -91,13 +91,25 @@ def _now() -> str:
 # --- file access -----------------------------------------------------------------------------
 
 
-def check_permissions(st: os.stat_result) -> None:
+def check_permissions(st: os.stat_result, parent: os.stat_result | None = None) -> None:
+    """The file: regular, owned by root or us, no group/other bits. Its directory: not
+    writable by group/others (someone else could swap the file)."""
     if not stat.S_ISREG(st.st_mode):
         raise RegistryError("MCP_TOKENS_FILE is not a regular file.")
+    if st.st_uid not in (0, os.geteuid()):
+        raise RegistryError(
+            "MCP_TOKENS_FILE is owned by another user; it must belong to the user running "
+            "the server (or root)."
+        )
     if st.st_mode & 0o077:
         raise RegistryError(
             "MCP_TOKENS_FILE is readable or writable by group/others; run "
             "`chmod 600` on it (it holds DeskAPI tokens)."
+        )
+    if parent is not None and parent.st_mode & 0o022:
+        raise RegistryError(
+            "The directory of MCP_TOKENS_FILE is writable by group/others; use a private "
+            "directory (chmod 700)."
         )
 
 
@@ -161,7 +173,11 @@ def read_registry(path: Path) -> list[TokenEntry]:
     except OSError as exc:
         raise RegistryError(f"MCP_TOKENS_FILE cannot be opened ({type(exc).__name__}).") from None
     with os.fdopen(fd, "r", encoding="utf-8") as fh:
-        check_permissions(os.fstat(fh.fileno()))
+        try:
+            parent = os.stat(path.parent)
+        except OSError:
+            raise RegistryError("The directory of MCP_TOKENS_FILE cannot be read.") from None
+        check_permissions(os.fstat(fh.fileno()), parent)
         try:
             text = fh.read()
         except (OSError, UnicodeDecodeError):

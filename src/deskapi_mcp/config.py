@@ -66,9 +66,23 @@ class Settings(BaseSettings):
     @classmethod
     def _check_host(cls, v: str) -> str:
         v = v.strip()
+        msg = "MCP_HOST must be a host name or IP address such as 127.0.0.1 or ::1"
         if not _BIND_RE.fullmatch(v):
-            raise ValueError("MCP_HOST must be a host name or IP address such as 127.0.0.1")
-        return v
+            raise ValueError(msg)
+        bare = v[1:-1] if v.startswith("[") else v
+        if ":" in bare:  # IPv6: stored without brackets, the form uvicorn binds
+            try:
+                ipaddress.IPv6Address(bare)
+            except ValueError:
+                raise ValueError(msg) from None
+        elif v.startswith("["):
+            raise ValueError(msg)
+        return bare
+
+    @property
+    def mcp_host_for_url(self) -> str:
+        """`mcp_host` as it appears in a URL (IPv6 in brackets)."""
+        return f"[{self.mcp_host}]" if ":" in self.mcp_host else self.mcp_host
 
     @field_validator("mcp_tokens_file")
     @classmethod
