@@ -240,3 +240,17 @@ stops after each step for a summary.
    pairs `<name>_cents` with `<name>` ("12.34 EUR"), shortens timestamps to UTC seconds and
    drops empty fields; the sales report switches from `by_day` to ISO `by_week` above 31
    days. `tests/fixtures/injections.json` is exported by `scripts/export_injections.py`.
+9. C3 read tools (`tools/{orders,reservations,reports}.py`, each with `register(server, call)`;
+   `tools/_common.py` holds the single `call()` choke point, annotations, date checks and
+   `build()`, which turns KeyError/TypeError from a builder into a generic isError text).
+   Tool `limit` is 1..50 (default 20) although DeskAPI allows 100; `status` enums mirror the
+   OpenAPI ones; dates are strict `YYYY-MM-DD` within 2000-01-01..2100-12-31 and
+   `date_from <= date_to`, all checked before any HTTP call (the 366-day cap on the sales
+   report is left to DeskAPI's own 422, which `errors.py` explains). `get_order` fetches the
+   order and the first 20 history events concurrently. Every tool has all four hints
+   (readOnly, idempotent, not destructive, openWorld). `roles.TOOL_ROLES` records the roles
+   per tool (sales report: analyst + manager); filtering is C6. Tools return `dict[str, Any]`:
+   MCPServer 2.4.1 then generates the output schema `{type: object, additionalProperties:
+   true}` (fenced fields may be str or object) and sends both `structuredContent` and a
+   compact one-line JSON text block. Argument validation errors come back as `isError`
+   results (pydantic text), not protocol errors.

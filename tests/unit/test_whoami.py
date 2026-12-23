@@ -19,8 +19,7 @@ def server(settings):
 async def test_lists_whoami_with_annotations(server):
     async with Client(server) as c:
         tools = (await c.list_tools()).tools
-    assert [t.name for t in tools] == ["whoami"]
-    a = tools[0].annotations
+    a = next(t for t in tools if t.name == "whoami").annotations
     assert a.read_only_hint is True
     assert a.idempotent_hint is True
     assert a.open_world_hint is True
