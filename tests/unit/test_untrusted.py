@@ -279,6 +279,9 @@ def test_more_default_ignorable_and_non_characters_are_stripped(ch, name):
         "<<\uff25\uff2e\uff24:",  # fullwidth ＥＮＤ
         "<<\uff55\uff4e\uff54\uff52\uff55\uff53\uff54\uff45\uff44",  # ｕｎｔｒｕｓｔｅｄ
         "<\uff45\uff4e\uff44\uff1a{n}>>",  # single bracket + fullwidth word and colon
+        "<<" + " " * 20 + "end:{n}>>",
+        "<<" + "\u0301" * 20 + "end{n}>>",
+        "<end" + " " * 20 + ":{n}>>",
     ],
 )
 def test_lookalike_markers_are_neutralised(lookalike):
@@ -360,3 +363,12 @@ def test_marker_regex_is_linear_on_hostile_input():
         t = time.perf_counter()
         neutralise_markers(text)
         assert time.perf_counter() - t < 0.2
+
+
+def test_marker_regex_is_fast_on_megabyte_input():
+    import time
+
+    for text in ("< " * 500_000, "<" + " " * 1_000_000, "<<" + " " * 1_000_000 + "end:"):
+        t = time.perf_counter()
+        neutralise_markers(text)
+        assert time.perf_counter() - t < 0.5

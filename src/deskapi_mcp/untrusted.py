@@ -79,7 +79,7 @@ _COMBINING = "\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f"
 # survives in the data); a single bracket only in the marker shape `untrusted:` / `end:` (also
 # fullwidth / small colon), so prose such as «Endlich», ‹Ende›, <Endnote> or "2 ≪ endpoint" is
 # left alone. The words match ASCII and fullwidth letters (ｅｎｄ, ＥＮＤ) without changing the
-# text. Gaps are bounded, so matching stays linear.
+# text. No nested quantifiers: the unbounded gaps still match in linear time.
 
 
 def _word(word: str) -> str:
@@ -89,11 +89,11 @@ def _word(word: str) -> str:
     )
 
 
-_GAP = rf"[\s{_COMBINING}]{{0,8}}"
+_GAP = rf"[\s{_COMBINING}]*"
 _WORD = rf"(?:{_word('untrusted')}|{_word('end')})"
 _MARKER = re.compile(
     rf"[{_BRACKETS}]{_GAP}[{_BRACKETS}]{_GAP}(?={_WORD})"
-    rf"|[{_BRACKETS}]{_GAP}(?={_WORD}\s{{0,8}}[:\uff1a\ufe55])"
+    rf"|[{_BRACKETS}]{_GAP}(?={_WORD}\s*[:\uff1a\ufe55])"
 )
 
 
