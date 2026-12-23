@@ -406,34 +406,27 @@ async def test_early_promo_refusal_invalidates_cached_role(settings):
 @respx.mock
 @pytest.mark.parametrize("status", [401, 403])
 @pytest.mark.parametrize(
-    ("tool", "args", "method", "path"),
+    ("tool", "args", "path"),
     [
-        ("create_promo_code", {**GOOD, "confirm": True}, "POST", "/promo-codes"),
-        ("resend_receipt", {"order_id": 11}, "POST", "/orders/11/receipt/resend"),
-        (
-            "refund_order",
-            {"order_id": 11, "reason": "Damaged mug"},
-            "POST",
-            "/orders/11/refunds",
-        ),
+        ("create_promo_code", {**GOOD, "confirm": True}, "/promo-codes"),
+        ("resend_receipt", {"order_id": 11}, "/orders/11/receipt/resend"),
+        ("refund_order", {"order_id": 11, "reason": "Damaged mug"}, "/orders/11/refunds"),
     ],
     ids=["promo", "receipt", "refund"],
 )
-async def test_auth_refusal_on_write_invalidates_me(settings, status, tool, args, method, path):
+async def test_auth_refusal_on_write_invalidates_me(settings, status, tool, args, path):
+    """Fill the cache with a promo preview, let the write tool get a 401/403, then preview
+    again: /me must be fetched a second time."""
     me = respx.get(f"{API}/me").respond(200, json=me_json("manager"))
     code = "unauthorized" if status == 401 else "forbidden"
-    respx.route(method=method, url=f"{API}{path}").mock(return_value=err(status, code))
+    respx.post(f"{API}{path}").mock(return_value=err(status, code))
     server = create_server(settings)
     async with Client(server) as c:
-        await c.call_tool("whoami", {})  # whoami does not use the cache
-        r1 = await c.call_tool(tool, args)
-        r2 = await c.call_tool(tool, args)
-    assert r1.is_error and r2.is_error
-    calls_via_cache = me.call_count - 1  # minus whoami
-    if tool == "resend_receipt":
-        assert calls_via_cache == 0  # never needed /me; invalidation is harmless
-    else:
-        assert calls_via_cache == 2  # refetched after the 401/403
+        assert not (await c.call_tool("create_promo_code", GOOD)).is_error
+        assert me.call_count == 1
+        assert (await c.call_tool(tool, args)).is_error
+        assert not (await c.call_tool("create_promo_code", GOOD)).is_error
+    assert me.call_count == 2
 
 
 @respx.mock
