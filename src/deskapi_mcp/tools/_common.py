@@ -33,13 +33,25 @@ def read_only(title: str) -> ToolAnnotations:
     )
 
 
-def make_call(holder: dict[str, DeskAPIClient]) -> Call:
-    """The choke point: every tool reaches DeskAPI through this. Client failures become
-    `ToolError` (isError result) with the texts from `errors.py`."""
+def write_annotations(title: str, *, destructive: bool, idempotent: bool) -> ToolAnnotations:
+    """Annotations for tools that change data (C4)."""
+    return ToolAnnotations(
+        title=title,
+        read_only_hint=False,
+        destructive_hint=destructive,
+        idempotent_hint=idempotent,
+        open_world_hint=True,
+    )
+
+
+def make_call(get_client: Callable[[], DeskAPIClient]) -> Call:
+    """The choke point: every tool reaches DeskAPI through this. `get_client` is resolved on
+    every call (C6 can return a per-request client). Client failures become `ToolError`
+    (isError result) with the texts from `errors.py`."""
 
     async def call(method: str, path: str, **kwargs: Any) -> Any:
         try:
-            return await holder["client"].request(method, path, **kwargs)
+            return await get_client().request(method, path, **kwargs)
         except (DeskAPIError, DeskAPIUnavailableError) as exc:
             raise to_tool_error(exc) from None
 
@@ -56,13 +68,23 @@ def build(fn: Callable[..., dict[str, Any]], *args: Any) -> dict[str, Any]:
 
 def params(**values: Any) -> dict[str, Any]:
     """Query parameters: only the ones that were provided."""
-    return {k: v for k, v in values.items() if v is not None and v != ""}
+    return {k: v for k, v in values.items() if v is not None}
 
 
-_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+def text_arg(name: str, value: str | None) -> str | None:
+    """Strip a free-text filter; an empty one is an error, never "no filter"."""
+    if value is None:
+        return None
+    value = value.strip()
+    if not value:
+        raise ToolError(f"{name} must not be empty. Omit it to skip this filter.")
+    return value
 
 
-def parse_date(name: str, value: str | None) -> str | None:
+_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
+
+
+def parse_date(name: str, value: str | None) -> date | None:
     """Validate a `YYYY-MM-DD` date in DeskAPI's accepted range before any HTTP call."""
     if value is None:
         return None
@@ -74,9 +96,9 @@ def parse_date(name: str, value: str | None) -> str | None:
         raise ToolError(f"{name} must be a date like 2026-12-31 (YYYY-MM-DD).") from None
     if not MIN_DATE <= d <= MAX_DATE:
         raise ToolError(f"{name} must be between 2000-01-01 and 2100-12-31.")
-    return d.isoformat()
+    return d
 
 
-def check_range(date_from: str | None, date_to: str | None) -> None:
+def check_range(date_from: date | None, date_to: date | None) -> None:
     if date_from and date_to and date_from > date_to:
         raise ToolError("date_from must not be after date_to.")

@@ -32,6 +32,8 @@ def register(server: MCPServer, call: Call) -> None:
         d_to = parse_date("date_to", date_to)
         check_range(d_from, d_to)
         body = await call(
-            "GET", "/api/v1/reports/sales", params={"date_from": d_from, "date_to": d_to}
+            "GET",
+            "/api/v1/reports/sales",
+            params={"date_from": d_from.isoformat(), "date_to": d_to.isoformat()},
         )
         return build(shaping.sales_report, body)

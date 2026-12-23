@@ -20,6 +20,7 @@ from ._common import (
     params,
     parse_date,
     read_only,
+    text_arg,
 )
 
 OrderStatus = Literal["pending", "paid", "partially_refunded", "refunded", "cancelled"]
@@ -65,6 +66,9 @@ def register(server: MCPServer, call: Call) -> None:
             str | None, Field(description="`next_cursor` from the previous page.")
         ] = None,
     ) -> dict[str, Any]:
+        email = text_arg("email", email)
+        order_number = text_arg("order_number", order_number)
+        cursor = text_arg("cursor", cursor)
         d_from = parse_date("date_from", date_from)
         d_to = parse_date("date_to", date_to)
         check_range(d_from, d_to)
@@ -75,8 +79,8 @@ def register(server: MCPServer, call: Call) -> None:
                 email=email,
                 number=order_number,
                 status=status,
-                date_from=d_from,
-                date_to=d_to,
+                date_from=d_from and d_from.isoformat(),
+                date_to=d_to and d_to.isoformat(),
                 limit=limit,
                 cursor=cursor,
             ),

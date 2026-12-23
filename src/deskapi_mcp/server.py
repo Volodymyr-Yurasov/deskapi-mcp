@@ -42,7 +42,7 @@ def create_server(settings: Settings, *, client: DeskAPIClient | None = None) ->
 
     mcp = MCPServer("deskapi", instructions=INSTRUCTIONS, lifespan=lifespan, log_level=None)
 
-    call = make_call(holder)
+    call = make_call(lambda: holder["client"])
 
     @mcp.tool(title="Who am I", annotations=read_only("Who am I"))
     async def whoami() -> dict[str, Any]:

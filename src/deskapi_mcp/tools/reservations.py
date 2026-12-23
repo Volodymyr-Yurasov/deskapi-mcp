@@ -7,7 +7,7 @@ from pydantic import Field
 
 from deskapi_mcp import shaping
 
-from ._common import DEFAULT_PAGE, MAX_ID, MAX_PAGE, Call, build, params, read_only
+from ._common import DEFAULT_PAGE, MAX_ID, MAX_PAGE, Call, build, params, read_only, text_arg
 
 ReservationStatus = Literal["active", "converted", "released", "expired"]
 
@@ -39,6 +39,7 @@ def register(server: MCPServer, call: Call) -> None:
             str | None, Field(description="`next_cursor` from the previous page.")
         ] = None,
     ) -> dict[str, Any]:
+        cursor = text_arg("cursor", cursor)
         body = await call(
             "GET",
             "/api/v1/reservations",

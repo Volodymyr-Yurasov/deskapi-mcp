@@ -534,3 +534,138 @@ async def test_get_order_text_smaller_than_raw_deskapi_json(server):
     assert ours < raw, (ours, raw)
     assert r.structured_content["customer_comment"]["truncated"] is True
     assert r.structured_content["comment_full"] == "deskapi://orders/11"
+
+
+# --- review fixes -----------------------------------------------------------------------------
+
+
+@respx.mock
+@pytest.mark.parametrize("field", ["email", "order_number", "cursor"])
+@pytest.mark.parametrize("value", ["", "  ", "\t\n"])
+async def test_search_orders_empty_text_filters_rejected(server, field, value):
+    route = respx.get(f"{API}/orders").respond(200, json={"items": []})
+    r = await call(server, "search_orders", {field: value})
+    assert r.is_error and field in r.content[0].text
+    assert not route.called
+
+
+@respx.mock
+@pytest.mark.parametrize("value", ["", "   "])
+async def test_list_reservations_empty_cursor_rejected(server, value):
+    route = respx.get(f"{API}/reservations").respond(200, json={"items": []})
+    r = await call(server, "list_reservations", {"cursor": value})
+    assert r.is_error and not route.called
+
+
+@respx.mock
+async def test_search_orders_strips_text_filters(server):
+    route = respx.get(f"{API}/orders").respond(200, json={"items": []})
+    await call(
+        server, "search_orders", {"email": " a@b.co ", "order_number": " DA-1 ", "cursor": " c "}
+    )
+    p = dict(route.calls.last.request.url.params)
+    assert (p["email"], p["number"], p["cursor"]) == ("a@b.co", "DA-1", "c")
+
+
+@respx.mock
+@pytest.mark.parametrize("bad", ["２０２６-01-01", "2026-１2-01", "٢٠٢٦-12-01"])
+async def test_unicode_digit_dates_rejected(server, bad):
+    o = respx.get(f"{API}/orders").respond(200, json={"items": []})
+    s = respx.get(f"{API}/reports/sales").respond(200, json=REPORT)
+    assert (await call(server, "search_orders", {"date_from": bad})).is_error
+    assert (
+        await call(server, "get_sales_report", {"date_from": bad, "date_to": "2026-12-31"})
+    ).is_error
+    assert not o.called and not s.called
+
+
+@respx.mock
+async def test_same_day_range_ok(server):
+    route = respx.get(f"{API}/reports/sales").respond(200, json=REPORT)
+    r = await call(server, "get_sales_report", {"date_from": "2026-12-01", "date_to": "2026-12-01"})
+    assert not r.is_error and route.called
+
+
+def test_write_annotations():
+    from deskapi_mcp.tools._common import write_annotations
+
+    a = write_annotations("Refund", destructive=True, idempotent=False)
+    assert (
+        a.title,
+        a.read_only_hint,
+        a.destructive_hint,
+        a.idempotent_hint,
+        a.open_world_hint,
+    ) == (
+        "Refund",
+        False,
+        True,
+        False,
+        True,
+    )
+    b = write_annotations("Resend", destructive=False, idempotent=True)
+    assert b.destructive_hint is False and b.idempotent_hint is True and b.read_only_hint is False
+
+
+async def test_make_call_resolves_client_per_call():
+    from deskapi_mcp.tools._common import make_call
+
+    seen = []
+
+    class Fake:
+        def __init__(self, n):
+            self.n = n
+
+        async def request(self, method, path, **kw):
+            return (self.n, method, path)
+
+    clients = iter([Fake(1), Fake(2)])
+    c = make_call(lambda: seen.append(1) or next(clients))
+    assert await c("GET", "/a") == (1, "GET", "/a")
+    assert await c("GET", "/b") == (2, "GET", "/b")
+    assert len(seen) == 2
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "inj", [i for i in INJECTIONS if i["field"] == "name"], ids=lambda i: i["id"]
+)
+async def test_search_orders_name_injections_fenced(server, inj):
+    respx.get(f"{API}/orders").respond(
+        200, json={"items": [{**ROW, "customer_name": inj["text"]}, {**ROW, "id": 12}]}
+    )
+    r = await call(server, "search_orders")
+    assert not r.is_error
+    texts = [row["customer_name"]["text"] for row in r.structured_content["items"]]
+    nonces = {t.split(":")[2].split(">>")[0] for t in texts}
+    assert len(nonces) == 1
+    nonce = nonces.pop()
+    inner = texts[0][len(f"<<untrusted:customer_name:{nonce}>>\n") : -len(f"\n<<end:{nonce}>>")]
+    assert "<<end" not in inner and nonce not in inner
+    assert all(ch in "\n\t" or ch.isprintable() for ch in inner)
+
+
+@respx.mock
+@pytest.mark.parametrize("status", ["active", "converted", "released", "expired"])
+async def test_list_reservations_each_status(server, status):
+    route = respx.get(f"{API}/reservations").respond(200, json={"items": []})
+    r = await call(server, "list_reservations", {"status": status})
+    assert not r.is_error
+    assert route.calls.last.request.url.params["status"] == status
+
+
+@respx.mock
+@pytest.mark.parametrize("failing", ["order", "history"])
+async def test_get_order_one_failure_both_calls_made(server, failing):
+    import warnings
+
+    o = respx.get(f"{API}/orders/11")
+    h = respx.get(f"{API}/orders/11/history")
+    bad, good = (o, h) if failing == "order" else (h, o)
+    bad.mock(return_value=err(404, "order_not_found"))
+    good.mock(return_value=httpx.Response(200, json=ORDER if failing == "history" else HISTORY))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        r = await call(server, "get_order", {"order_id": 11})
+    assert r.is_error and "order does not exist" in r.content[0].text
+    assert o.called and h.called
