@@ -687,6 +687,7 @@ FAILURES = [
     # (docker, env var, value, message)
     ("1", "FAKE_DOCKER_UP", "fail", "`docker compose up` failed"),
     ("1", "FAKE_DOCKER_LOGS", "leak", "token-shaped value is in the container log"),
+    ("1", "FAKE_DOCKER_LOGS", "fail", "could not read the container log"),
     ("1", "FAKE_CLAUDE_ADD", "fail", "`claude mcp add-json deskapi-http` failed"),
     ("0", "FAKE_CLAUDE_ADD", "fail", "`claude mcp add-json deskapi-http` failed"),
     ("0", "FAKE_SERVER", "unhealthy", "did not answer ok within 1 s"),
@@ -783,7 +784,7 @@ def test_bad_settings(env, capsys, monkeypatch):
     monkeypatch.setenv("MCP_DEV_NAME", "bad name; rm")
     code, _, err = up(capsys)
     assert code == 1 and "MCP_DEV_NAME" in err
-    monkeypatch.setenv("MCP_DEV_NAME", "ok")
+    monkeypatch.setenv("MCP_DEV_NAME", "deskapi-ok")
     monkeypatch.setenv("MCP_PORT", "99999")
     code, _, err = up(capsys)
     assert code == 1 and "MCP_PORT" in err
@@ -799,3 +800,103 @@ def test_dev_compose_file_renames_the_service():
     assert 'aliases: ["${MCP_NETWORK_ALIAS:-deskapi-mcp}"]' in base
     assert "MCP_ALLOWED_HOSTS: ${MCP_NETWORK_ALIAS:-deskapi-mcp}:8765" in base
     assert dev_http.DEV_SERVICE == dev_http.DEV_ALIAS == dev_http.DEV_PROJECT
+
+
+# --- re-review minors ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["[]", '"x"', '{"projects": []}', '{"projects": {"%s": []}}',
+     '{"projects": {"%s": {"mcpServers": []}}}', "null"],
+)  # fmt: skip
+def test_odd_claude_config_counts_as_foreign_and_down_still_cleans(env, capsys, text):
+    assert up(capsys)[0] == 0
+    pid = env.projects()[DEV]["pid"]
+    env.claude_config.write_text(text.replace("%s", str(env.deskapi)))
+    assert dev_http.claude_entry(dev_http.load_config(), "deskapi-http") in ("foreign", "absent")
+    code, out, err = down(capsys)
+    assert env.active() == [] and not env.docker_running() and not alive(pid)
+    assert code in (0, 1)
+
+
+def test_teardown_survives_claude_entry_crashing(env, capsys, monkeypatch):
+    assert up(capsys)[0] == 0
+
+    def boom(cfg, name):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(dev_http, "claude_entry", boom)
+    code, _, err = down(capsys)
+    assert code == 1 and "could not check" in err
+    assert env.active() == [] and not env.docker_running()
+    assert env.state_json() == {"name": "deskapi-http"}
+
+
+def test_signal_between_popen_and_undo_registration_still_rolls_back(env, capsys, monkeypatch):
+    real_lstart = dev_http.lstart
+    fired = []
+
+    def lstart_with_signal(pid):
+        if not fired:
+            fired.append(pid)
+            # Thread-directed, like a signal to the single-threaded CLI: a process-directed
+            # one could be taken by this test process's helper threads, which do not block it.
+            signal.pthread_kill(threading.get_ident(), signal.SIGTERM)  # inside local_up
+        return real_lstart(pid)
+
+    monkeypatch.setattr(dev_http, "lstart", lstart_with_signal)
+    code, out, err = up(capsys, docker="0")
+    assert code == 128 + signal.SIGTERM
+    assert fired and not alive(fired[0])
+    assert_clean(env)
+    assert not (env.state / "state.json").exists()
+
+
+def test_second_signal_during_rollback_does_not_abort_it(env, capsys, monkeypatch):
+    monkeypatch.setenv("FAKE_CLAUDE_ADD", "fail")
+    real_down = dev_http.docker_down
+
+    def down_with_signal(cfg, project=DEV):
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(0.2)
+        return real_down(cfg, project)
+
+    monkeypatch.setattr(dev_http, "docker_down", down_with_signal)
+    code, out, err = up(capsys)
+    assert code == 1 and "Rolled back." in err
+    assert_clean(env)  # the revoke after docker_down still ran
+    assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
+    assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+
+
+def test_dev_compose_uses_its_own_image_tag():
+    text = (SCRIPT.parents[1] / "docker-compose.dev.yml").read_text()
+    assert "\n    image: deskapi-mcp-dev:local\n" in text
+
+
+@pytest.mark.parametrize("name", ["mydev", "deskapi", "deskapihttp", "x-deskapi-http"])
+def test_dev_name_must_start_with_deskapi(env, capsys, monkeypatch, name):
+    monkeypatch.setenv("MCP_DEV_NAME", name)
+    code, _, err = up(capsys)
+    assert code == 1 and "must start with deskapi- or deskapi_" in err
+    assert env.calls() == []
+
+
+def test_underscore_dev_name_is_accepted(env, capsys, monkeypatch):
+    monkeypatch.setenv("MCP_DEV_NAME", "deskapi_http_selftest")
+    assert up(capsys)[0] == 0
+    assert "deskapi_http_selftest" in env.servers()
+
+
+def test_name_is_in_state_before_claude_add(env, capsys, monkeypatch):
+    seen = []
+    real_add = dev_http.claude_add
+
+    def add(cfg, headers):
+        seen.append(env.state_json().get("name"))
+        return real_add(cfg, headers)
+
+    monkeypatch.setattr(dev_http, "claude_add", add)
+    assert up(capsys)[0] == 0
+    assert seen == ["deskapi-http"]

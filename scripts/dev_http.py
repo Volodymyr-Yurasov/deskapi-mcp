@@ -27,7 +27,8 @@ our entry, stops our server, revokes every `dev-*` token and deletes the header 
 step runs even if another fails, and it is safe to run twice.
 
 Settings (environment): DESKAPI_DIR (default ../deskapi), DESKAPI_TOKENS_FILE,
-DESKAPI_URL (default http://127.0.0.1:8010), MCP_PORT (8765), MCP_DEV_NAME (deskapi-http),
+DESKAPI_URL (default http://127.0.0.1:8010), MCP_PORT (8765), MCP_DEV_NAME (deskapi-http;
+must start with deskapi- or deskapi_, the names DeskAPI's guard hook covers),
 FORCE (1 = replace a foreign entry), DEV_HTTP_DIR (.local/dev-http),
 DEV_HTTP_HEALTH_TIMEOUT (seconds, 60), CLAUDE_CONFIG_DIR (where Claude Code keeps
 `.claude.json`; read only, to tell our entry from a foreign one).
@@ -58,6 +59,8 @@ REPO = Path(__file__).resolve().parents[1]
 DK_RE = re.compile(r"dk_[A-Za-z0-9_-]{43}")  # deskapi_mcp.config.TOKEN_RE
 MCP_RE = re.compile(r"mcp_[A-Za-z0-9_-]{43}")  # deskapi_mcp.auth.MCP_TOKEN_RE
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+# Names the DeskAPI guard hook matches (mcp__deskapi[-_]<suffix>__<write tool>).
+DEV_NAME_RE = re.compile(r"deskapi[-_][A-Za-z0-9_-]{1,56}")
 ADDED_RE = re.compile(r"Added token (tok_[0-9a-f]+) \(([^)]*)\)")
 TOKEN_PREFIX = "dev-"
 DEV_PROJECT = "deskapi-mcp-dev"  # never `deskapi-mcp`, the project of `make docker-up`
@@ -135,8 +138,11 @@ def load_config(env: dict[str, str] | None = None) -> Config:
     except ValueError:
         raise DevHttpError("MCP_PORT must be a number from 1 to 65535.") from None
     name = env.get("MCP_DEV_NAME") or "deskapi-http"
-    if not NAME_RE.fullmatch(name):
-        raise DevHttpError("MCP_DEV_NAME must be 1-64 letters, digits, '-' or '_'.")
+    if not DEV_NAME_RE.fullmatch(name):
+        raise DevHttpError(
+            "MCP_DEV_NAME must start with deskapi- or deskapi_ and use only letters, digits, "
+            "'-' or '_' (64 at most), so the DeskAPI guard hook covers its write tools."
+        )
     try:
         timeout = float(env.get("DEV_HTTP_HEALTH_TIMEOUT") or 60)
     except ValueError:
@@ -412,6 +418,11 @@ def docker_down(cfg: Config, project: str = DEV_PROJECT) -> None:
 
 def docker_logs(cfg: Config) -> str:
     res = compose(cfg, DEV_PROJECT, "logs", "--no-color", DEV_SERVICE)
+    if res.returncode != 0:
+        raise DevHttpError(
+            "could not read the container log for the token check (`docker compose logs` "
+            f"failed: {res.stderr.strip()[-200:]})."
+        )
     return res.stdout + res.stderr
 
 
@@ -473,7 +484,7 @@ def server_group_ok(cfg: Config, rec: dict) -> bool:
     return True
 
 
-def local_up(cfg: Config) -> dict:
+def local_up(cfg: Config) -> tuple[dict, subprocess.Popen]:
     private_dir(cfg.run_dir)
     env = {k: v for k, v in os.environ.items() if k != "DESKAPI_TOKEN"}
     env.update(
@@ -502,9 +513,33 @@ def local_up(cfg: Config) -> dict:
             stdout=log,
             stderr=subprocess.STDOUT,
             start_new_session=True,  # its own process group: pgid == pid
+            preexec_fn=_unblock_signals,  # noqa: PLW1509 - single-threaded CLI
         )
     cfg.pid_file.write_text(f"{proc.pid}\n", encoding="utf-8")
-    return {"pid": proc.pid, "pgid": proc.pid, "lstart": lstart(proc.pid), "port": cfg.port}
+    rec = {"pid": proc.pid, "pgid": proc.pid, "lstart": lstart(proc.pid), "port": cfg.port}
+    return rec, proc
+
+
+def stop_own(cfg: Config, proc: subprocess.Popen) -> None:
+    """Rollback of the server this run started: `proc` is our unreaped child, so its pid
+    (= its pgid) cannot have been reused, even before it has exec'd."""
+    for sig, wait in ((signal.SIGTERM, 5), (signal.SIGKILL, 5)):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(proc.pid, sig)
+        try:
+            proc.wait(timeout=wait)
+        except subprocess.TimeoutExpired:
+            continue
+        for _ in range(50):  # members that outlive the leader (uv's child)
+            if not [m for m in group_members(proc.pid) if "<defunct>" not in m[1]]:
+                break
+            time.sleep(0.1)
+        else:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(proc.pid, signal.SIGKILL)
+        break
+    with contextlib.suppress(FileNotFoundError):
+        cfg.pid_file.unlink()
 
 
 def local_down(cfg: Config, rec: dict) -> bool:
@@ -601,9 +636,18 @@ def claude_entry(cfg: Config, name: str) -> str:
         return "absent"
     except (OSError, UnicodeDecodeError, ValueError):
         return "foreign"
-    project = (data.get("projects") or {}).get(str(cfg.deskapi_dir)) or {}
-    servers = project.get("mcpServers") or {}
-    if not isinstance(servers, dict) or name not in servers:
+    if not isinstance(data, dict):
+        return "foreign"
+    projects = data.get("projects", {})
+    if not isinstance(projects, dict):
+        return "foreign"
+    project = projects.get(str(cfg.deskapi_dir), {})
+    if not isinstance(project, dict):
+        return "foreign"
+    servers = project.get("mcpServers", {})
+    if not isinstance(servers, dict):
+        return "foreign"
+    if name not in servers:
         return "absent"
     entry = servers[name]
     helper = entry.get("headersHelper") if isinstance(entry, dict) else None
@@ -673,7 +717,12 @@ def teardown(cfg: Config) -> tuple[list[str], list[str]]:
         keep["name"] = state.get("name")
     else:
         for name in names:
-            status = claude_entry(cfg, name)
+            try:
+                status = claude_entry(cfg, name)
+            except Exception as exc:  # noqa: BLE001 - never skip stop and revoke
+                errors.append(f"could not check the {name} entry ({type(exc).__name__}).")
+                keep["name"] = name
+                continue
             if status == "foreign":
                 if name == state.get("name"):
                     done.append(f"left {name} in Claude Code alone (not created by dev-http)")
@@ -729,17 +778,43 @@ def teardown(cfg: Config) -> tuple[list[str], list[str]]:
 # --- commands --------------------------------------------------------------------------------
 
 
-@contextlib.contextmanager
-def signals_raise() -> Iterator[None]:
-    def handler(signum, _frame):
+SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+class SignalGuard:
+    """SIGINT/SIGTERM/SIGHUP raise `Interrupted` while `up` runs, once: after the first
+    signal, or once a rollback has started, further signals are ignored so the rollback
+    finishes. `deferred()` blocks them around a step and the undo registration for it, so a
+    signal cannot land between the two (it is delivered when the block ends)."""
+
+    def __init__(self) -> None:
+        self.rolling_back = False
+        self._old: dict = {}
+
+    def _handler(self, signum, _frame):
+        if self.rolling_back:
+            return
+        self.rolling_back = True
         raise Interrupted(signum)
 
-    old = {s: signal.signal(s, handler) for s in (signal.SIGTERM, signal.SIGHUP)}
-    try:
-        yield
-    finally:
-        for s, h in old.items():
+    def install(self) -> None:
+        self._old = {s: signal.signal(s, self._handler) for s in SIGNALS}
+
+    def restore(self) -> None:
+        for s, h in self._old.items():
             signal.signal(s, h)
+
+    @contextlib.contextmanager
+    def deferred(self) -> Iterator[None]:
+        signal.pthread_sigmask(signal.SIG_BLOCK, SIGNALS)
+        try:
+            yield
+        finally:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
+
+
+def _unblock_signals() -> None:  # in the server child: do not inherit the blocked mask
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, SIGNALS)
 
 
 def up(cfg: Config, role: str, docker: bool) -> None:
@@ -777,26 +852,31 @@ def up(cfg: Config, role: str, docker: bool) -> None:
     undo: list[tuple[str, Callable[[], object]]] = []
     secrets_ = [dk]
     state: dict = {"role": role}
+    guard = SignalGuard()
+    guard.install()
     try:
-        with signals_raise():
-            token_id, token = issue_token(cfg, role, dk)
-            secrets_.append(token)
-            state["token_id"] = token_id
-            undo.append(("revoke the token", lambda: revoke(cfg, token_id=token_id)))
-            headers = write_headers(cfg, token)
-            undo.append(("delete the header file", lambda: headers.unlink(missing_ok=True)))
+        try:
+            with guard.deferred():
+                token_id, token = issue_token(cfg, role, dk)
+                secrets_.append(token)
+                state["token_id"] = token_id
+                undo.append(("revoke the token", lambda: revoke(cfg, token_id=token_id)))
+                headers = write_headers(cfg, token)
+                undo.append(("delete the header file", lambda: headers.unlink(missing_ok=True)))
             if docker:
-                state.update(mode="docker", project=DEV_PROJECT, port=cfg.port)
-                write_state(cfg, state)
-                undo.append(("stop the container", lambda: docker_down(cfg)))
+                with guard.deferred():
+                    state.update(mode="docker", project=DEV_PROJECT, port=cfg.port)
+                    write_state(cfg, state)
+                    undo.append(("stop the container", lambda: docker_down(cfg)))
                 docker_up(cfg)
                 wait_healthy(cfg)
                 check_text(cfg, docker_logs(cfg), secrets_, "the container log")
             else:
-                rec = local_up(cfg)
-                state.update(mode="local", **rec)
-                write_state(cfg, state)
-                undo.append(("stop the local server", lambda: local_down(cfg, rec)))
+                with guard.deferred():  # Popen, its record and its undo: one step
+                    rec, proc = local_up(cfg)
+                    state.update(mode="local", **rec)
+                    undo.append(("stop the local server", lambda: stop_own(cfg, proc)))
+                    write_state(cfg, state)
                 wait_healthy(cfg, rec)
                 check_listener_is_ours(cfg, rec)
                 try:
@@ -808,15 +888,14 @@ def up(cfg: Config, role: str, docker: bool) -> None:
                 except DevHttpError:
                     cfg.log_file.unlink(missing_ok=True)
                     raise
-            claude_remove(cfg, cfg.name)
-            undo.append(("unregister from Claude Code", lambda: claude_remove(cfg, cfg.name)))
-            claude_add(cfg, headers)
-            state["name"] = cfg.name
-            write_state(cfg, state)
-    except BaseException as exc:
-        for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-            signal.signal(s, signal.SIG_IGN)  # let the rollback finish
-        try:
+            with guard.deferred():
+                state["name"] = cfg.name  # before touching Claude Code, so down finds it
+                write_state(cfg, state)
+                claude_remove(cfg, cfg.name)
+                undo.append(("unregister from Claude Code", lambda: claude_remove(cfg, cfg.name)))
+                claude_add(cfg, headers)
+        except BaseException as exc:
+            guard.rolling_back = True  # later signals are ignored until the rollback is done
             failed = []
             for what, step in reversed(undo):
                 try:
@@ -828,13 +907,11 @@ def up(cfg: Config, role: str, docker: bool) -> None:
             else:
                 with contextlib.suppress(FileNotFoundError):
                     cfg.state_file.unlink()
-        finally:
-            signal.signal(signal.SIGINT, signal.default_int_handler)
-            for s in (signal.SIGTERM, signal.SIGHUP):
-                signal.signal(s, signal.SIG_DFL)
-        if isinstance(exc, DevHttpError):
-            raise DevHttpError(f"{exc} Rolled back.") from None
-        raise
+            if isinstance(exc, DevHttpError):
+                raise DevHttpError(f"{exc} Rolled back.") from None
+            raise
+    finally:
+        guard.restore()
 
     mode = (
         f"Docker (compose project {DEV_PROJECT}, alias {DEV_ALIAS})"

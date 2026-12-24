@@ -6,7 +6,7 @@ Each call is appended to `$FAKE_DIR/calls.jsonl` (program, args, cwd, a few env 
 stdin is never recorded. Behaviour switches (env):
 
 - FAKE_CLAUDE_ADD=fail, FAKE_CLAUDE_REMOVE=fail
-- FAKE_DOCKER_UP=fail, FAKE_DOCKER_DOWN=fail, FAKE_DOCKER_LOGS=leak
+- FAKE_DOCKER_UP=fail, FAKE_DOCKER_DOWN=fail, FAKE_DOCKER_LOGS=leak|fail
 - FAKE_UV_ADD=fail|garbage|noid, FAKE_UV_LIST=fail
 - FAKE_SERVER=ok|unhealthy|crash|leak|sleep (sleep: alive, never binds the port)
 
@@ -147,6 +147,9 @@ def docker(args: list[str]) -> int:
         _save_projects(projects)
         return 0
     if action[:1] == ["logs"]:
+        if fail("FAKE_DOCKER_LOGS"):
+            print("Error response from daemon: no such container", file=sys.stderr)
+            return 1
         print("deskapi-mcp-1  | INFO Uvicorn running")
         if fail("FAKE_DOCKER_LOGS", "leak"):
             print(f"deskapi-mcp-1  | oops {_last_token()}")

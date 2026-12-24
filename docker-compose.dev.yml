@@ -11,6 +11,8 @@ services:
     extends:
       file: docker-compose.yml
       service: deskapi-mcp
+    # Its own tag: `up --build` must not retag make docker-up's deskapi-mcp:local.
+    image: deskapi-mcp-dev:local
 
 networks:
   deskapi:

@@ -140,8 +140,8 @@ DeskAPI's 403 sits behind both:
     token active until `make dev-http-down`. Every step of down runs even if another fails,
     and it exits non-zero if one did.
   - The `ask` rules in `../deskapi` name `deskapi-http` and `deskapi-http-manual`. Under a
-    custom `MCP_DEV_NAME`, the write tools are still caught by the hook (any
-    `deskapi-<suffix>`) and by `requiresUserInteraction`.
+    custom `MCP_DEV_NAME` (it must start with `deskapi-` or `deskapi_`), the write tools are
+    still caught by the hook and by `requiresUserInteraction`.
 - **Watch `amount_differs_from_confirmed`.** If a result starts with it, tell a manager.
 
 ## 5. Injection evidence
