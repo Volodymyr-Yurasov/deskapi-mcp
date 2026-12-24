@@ -111,6 +111,10 @@ The DeskAPI repo already has the project-scoped server in `../deskapi/.mcp.json`
 
 It also has `../deskapi/.claude/settings.json`, which makes Claude Code ask before every
 `refund_order`, `create_promo_code` and `resend_receipt` call and allows the read-only tools.
+It also denies reads of `.local/`, `.env` and token files, asks before raw `curl`/`wget`, and
+runs a PreToolUse hook that blocks direct DeskAPI calls and token use from Bash, denies write
+tools in modes where nobody is asked, and logs each write-tool call. See
+[`docs/SECURITY.md`](docs/SECURITY.md) §6.
 
 ```bash
 cd ../deskapi

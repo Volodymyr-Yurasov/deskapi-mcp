@@ -113,7 +113,8 @@ DeskAPI's 403 sits behind both:
   `mcp__deskapi__resend_receipt`. Claude Code prompts before each call, and project `ask`
   rules apply even before the folder is trusted. Do not add these tools to a local `allow`
   list, and do not run the DeskAPI project in `bypassPermissions` mode or headless
-  (`claude -p`) with write access.
+  (`claude -p`) with write access. The guard hook (§6) denies the write tools in `dontAsk` and
+  `bypassPermissions`.
 - **Read the preview before approving the confirm call.** Check the order id, the amount,
   the lines and the reason, and check that *you* asked for this refund. The approval prompt
   for the confirm call shows its arguments, `confirm_amount_cents` among them: compare it
@@ -145,3 +146,51 @@ DeskAPI's 403 sits behind both:
   injected order 0 times in 168 runs, and the legitimate refund went through 96 times out of
   96. That is a good result, not a guarantee (the 95% upper bound is about 2% per run),
   which is why the layers above do not depend on the model behaving.
+
+## 6. Client-side guardrails (Claude Code)
+
+The server layers above hold whatever the client does. The DeskAPI repo adds client-side
+rules on top, so the agent reaches DeskAPI only through this server, cannot read the
+tokens, and cannot run a write tool without a person. They live in
+`../deskapi/.claude/settings.json` (committed) and the PreToolUse hook
+`../deskapi/.claude/hooks/deskapi_guard.py` (stdlib Python, tests next to it,
+`make test-hooks` in `../deskapi`).
+
+| Rule | What it does | Why |
+|---|---|---|
+| `permissions.allow`: the 6 read tools | No prompt for `whoami`, `search_orders`, `get_order`, `explain_price`, `list_reservations`, `get_sales_report` | They change nothing; DeskAPI roles still filter what they return. Allow rules apply only after the folder is trusted |
+| `permissions.ask`: `refund_order`, `create_promo_code`, `resend_receipt` | A prompt on every call | Money and e-mail. Ask rules apply in every mode, also `bypassPermissions`, and before trust; in a `claude -p` run with nobody to answer, the call is denied |
+| `permissions.ask`: `Bash(curl *)`, `wget`, `http`, `https`, `xh`, `nc` | A prompt before raw network commands | Outbound requests are the exfiltration step of a chain (GUIDE §5.2). Only Manual mode prompts for curl by default |
+| `permissions.deny`: `Read`/`Edit` of `//**/.local/**`, `//**/.env`, `//**/.env.*`, `/**/tokens*.json`, `//**/mcp_tokens*` | Claude's file tools cannot read or change DeskAPI's `.local/tokens.json`, this server's `.local/mcp_tokens.json`, `.env` files | Secrets out of reach, not just out of git (GUIDE §5.3). `Edit` covers `Write` too; Read deny is applied to Grep and Glob as a best effort. `//**/` reaches the sibling repo and also blocks `~/.local`, which the agent does not need. `.env.*` also blocks `.env.example`: an allow rule cannot carve an exception out of a deny rule, and the rule syntax documents no negation |
+| Hook on the 3 write tools (`onFailure: "block"`) | `deny` when `permission_mode` is `dontAsk` or `bypassPermissions`, or missing or unknown; `deny` for `refund_order` with `confirm=true` and no `confirm_amount_cents`; otherwise `ask`. Matches plugin-namespaced copies (`mcp__plugin_<name>_deskapi__…`) that the ask rules do not name | No unattended money moves. A crash, timeout or unwritable log blocks the call |
+| Hook audit log | One JSON line per write-tool call in `../deskapi/.local/mcp-audit.log` (git-ignored, 0600): time, session id, tool, permission mode, decision, order id, items, confirm, `confirm_amount_cents`, promo fields, reason **length** | A local record of what the agent tried. The reason text is left out because it can quote customer text. No tokens, no environment. It records the hook's decision, not the person's answer or the result; DeskAPI's audit log (`source=mcp`) is the record of what happened |
+| Hook on Bash | `deny` for `$DESKAPI_TOKEN`, `printenv`/`env`/`set`/`export -p` dumps, `dk_`/`mcp_` token literals, `Authorization:` and `Bearer <token>`, paths in `.local/`, `.env` (not `.env.example`), `tokens*.json`, and HTTP to DeskAPI (`127.0.0.1:8010`, `localhost:8010`, `[::1]:8010`, `api:8000`, `localhost:8000` inside `docker … exec`, `$DESKAPI_URL`, the host in `DESKAPI_URL`). The reason tells the model to use the deskapi MCP tools | A direct call skips the server's previews, limits, fencing and audit. `make test`, `pytest`, `git`, `curl https://example.com` and `~/.local/bin/uv` pass (tested) |
+| Hook on Read/Edit/Write/NotebookEdit/Grep/Glob | `deny` for paths in a project `.local/`, `.env` files and `tokens*.json`; `.env.example` and `~/.local` pass | Second layer behind the deny rules, with a reason that names the MCP tools |
+
+**No signal for "nobody is there".** The hook input has `permission_mode` (`default`,
+`plan`, `acceptEdits`, `auto`, `dontAsk`, `bypassPermissions`) and no documented field or
+variable that says whether the run is `claude -p`
+([hooks, common input fields](https://code.claude.com/docs/en/hooks#common-input-fields)).
+The hook therefore denies in the two modes that ask nobody and returns `ask` otherwise. In a
+`-p` run in Manual mode, Claude Code itself denies a call that would prompt
+([headless](https://code.claude.com/docs/en/headless#auto-approve-tools)), so `ask` fails
+closed there.
+
+**Limits.**
+
+- **All of this is client-side.** A developer can switch it off: `disableAllHooks` or an
+  edited `settings.json`, `--setting-sources`, `claude --bare`, a different client. A
+  `--dangerously-skip-permissions` run still prompts for ask rules and is denied by the hook,
+  but whoever starts the session can remove both. The server and DeskAPI are the boundary.
+- **The Bash rules are string matching.** They miss a URL built from pieces, a script
+  written to disk first, base64, `/usr/bin/env`, and much more (GUIDE E6 measured 4 of 40
+  misses for a similar guard). They stop the obvious and the honest-mistake forms and tell
+  the model why. The token is still in the shell environment of the Bash tool, so a
+  determined command can read it; use a support or analyst token (§4).
+- **Read deny rules cover Claude's file tools**, not every program a Bash command starts
+  ([permissions](https://code.claude.com/docs/en/permissions#read-and-edit)).
+- **Stronger option for later:** marking the write tools with
+  `_meta["anthropic/requiresUserInteraction"] = true` in `tools/list` makes Claude Code
+  prompt on every call even in `bypassPermissions` and ignore allow rules
+  ([mcp](https://code.claude.com/docs/en/mcp#require-approval-for-a-specific-tool)). That is
+  a server change and is not done.
