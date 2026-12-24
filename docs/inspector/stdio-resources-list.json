@@ -1,0 +1,60 @@
+{
+  "resources": [
+    {
+      "name": "refund_policy",
+      "title": "Refund policy",
+      "uri": "deskapi://policies/refunds",
+      "description": "The current refund policy from DeskAPI (markdown), with its version.",
+      "mimeType": "text/markdown"
+    },
+    {
+      "name": "reply_templates",
+      "title": "Reply templates",
+      "uri": "deskapi://templates",
+      "description": "Index of the customer reply templates, one line each, with their URIs.",
+      "mimeType": "text/markdown"
+    },
+    {
+      "name": "template_refund_approved",
+      "title": "Reply template: refund-approved",
+      "uri": "deskapi://templates/refund-approved",
+      "description": "Tell a customer the whole remaining order was refunded. Placeholders in braces; check the listed facts first.",
+      "mimeType": "text/markdown"
+    },
+    {
+      "name": "template_refund_partial",
+      "title": "Reply template: refund-partial",
+      "uri": "deskapi://templates/refund-partial",
+      "description": "Tell a customer part of an order (some lines or units) was refunded. Placeholders in braces; check the listed facts first.",
+      "mimeType": "text/markdown"
+    },
+    {
+      "name": "template_refund_over_limit",
+      "title": "Reply template: refund-over-limit",
+      "uri": "deskapi://templates/refund-over-limit",
+      "description": "Tell a customer the refund needs a manager (over the support limit). Placeholders in braces; check the listed facts first.",
+      "mimeType": "text/markdown"
+    },
+    {
+      "name": "template_double_charge",
+      "title": "Reply template: double-charge",
+      "uri": "deskapi://templates/double-charge",
+      "description": "Answer a customer who says they were charged twice. Placeholders in braces; check the listed facts first.",
+      "mimeType": "text/markdown"
+    },
+    {
+      "name": "template_receipt_resent",
+      "title": "Reply template: receipt-resent",
+      "uri": "deskapi://templates/receipt-resent",
+      "description": "Confirm that the receipt of an order was sent again. Placeholders in braces; check the listed facts first.",
+      "mimeType": "text/markdown"
+    },
+    {
+      "name": "template_price_explanation",
+      "title": "Reply template: price-explanation",
+      "uri": "deskapi://templates/price-explanation",
+      "description": "Explain how the total of an order was calculated. Placeholders in braces; check the listed facts first.",
+      "mimeType": "text/markdown"
+    }
+  ]
+}

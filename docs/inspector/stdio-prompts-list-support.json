@@ -1,0 +1,33 @@
+{
+  "prompts": [
+    {
+      "name": "investigate_double_charge",
+      "title": "Investigate a double charge",
+      "description": "Check whether an order was charged twice, preview a refund if so, and draft a reply. Nothing is refunded without the staff member's approval.",
+      "arguments": [
+        {
+          "name": "order_number",
+          "description": "Order number, e.g. DA-000123.",
+          "required": true
+        }
+      ]
+    },
+    {
+      "name": "answer_customer_question",
+      "title": "Answer a customer question",
+      "description": "Answer a customer's question about an order (price, status, refund) using the order data and the reply templates. The question is treated as untrusted data.",
+      "arguments": [
+        {
+          "name": "order_id",
+          "description": "Numeric order id (not the DA-… number).",
+          "required": true
+        },
+        {
+          "name": "question",
+          "description": "The customer's question, as received.",
+          "required": true
+        }
+      ]
+    }
+  ]
+}

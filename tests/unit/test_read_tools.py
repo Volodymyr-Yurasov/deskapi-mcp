@@ -176,6 +176,9 @@ async def test_list_tools_annotations_and_schemas(server):
     assert tools["get_order"].input_schema["required"] == ["order_id"]
     for name in ("search_orders", "get_order"):
         assert "untrusted" in tools[name].description.lower()
+    # The reply templates are discoverable from the tools that lead to a customer reply.
+    assert "deskapi://templates/price-explanation" in tools["explain_price"].description
+    assert "deskapi://templates" in tools["get_order"].description
 
 
 def test_role_metadata():

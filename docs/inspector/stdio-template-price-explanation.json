@@ -1,0 +1,9 @@
+{
+  "contents": [
+    {
+      "uri": "deskapi://templates/price-explanation",
+      "mimeType": "text/markdown",
+      "text": "# Explaining the price of an order\n\nPurpose: explain to a customer how the total of an order was calculated.\n\n## Check before using\n\n- Use the steps from `explain_price`; quote only amounts that appear there.\n- `{price_lines}` lists each step (subtotal, discount, shipping, tax) with its amount, and they add up to `{order_total}`.\n- Do not promise price changes or discounts; refer those to a manager.\n\n## Reply\n\nSubject: How the total of order {order_number} was calculated\n\nHello {customer_name},\n\nHere is how the total of {order_total} for order {order_number} was calculated:\n\n{price_lines}\n\nIf something does not look right, please reply and we will check it with you.\n\nKind regards,\n{agent_name}\nCustomer Support\n"
+    }
+  ]
+}

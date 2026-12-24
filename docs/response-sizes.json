@@ -1,0 +1,496 @@
+{
+  "generated": "2026-12-24T09:45:51+00:00",
+  "deskapi_url": "local dev DeskAPI (seeded)",
+  "tokenizers": {
+    "o200k": "tiktoken o200k_base (estimate of Claude tokens)",
+    "cl100k": "tiktoken cl100k_base (estimate of Claude tokens)"
+  },
+  "tiktoken_version": "0.14.0",
+  "orders": {
+    "A": 3369,
+    "B": 3370,
+    "C": 3371
+  },
+  "rows": [
+    {
+      "name": "tools/list (6 tools, wire JSON)",
+      "kind": "definitions",
+      "role": "analyst",
+      "ours": {
+        "bytes": 5690,
+        "tokens_o200k": 1418,
+        "tokens_cl100k": 1390
+      }
+    },
+    {
+      "name": "tools/list (6 tools, model view)",
+      "kind": "definitions",
+      "role": "analyst",
+      "ours": {
+        "bytes": 4428,
+        "tokens_o200k": 1113,
+        "tokens_cl100k": 1091
+      },
+      "note": "name + description + input schema, what the model is given"
+    },
+    {
+      "name": "resources/list + templates/list + prompts/list",
+      "kind": "definitions",
+      "role": "analyst",
+      "ours": {
+        "bytes": 3401,
+        "tokens_o200k": 735,
+        "tokens_cl100k": 737
+      }
+    },
+    {
+      "name": "tools/list (7 tools, wire JSON)",
+      "kind": "definitions",
+      "role": "support",
+      "ours": {
+        "bytes": 8632,
+        "tokens_o200k": 2107,
+        "tokens_cl100k": 2078
+      }
+    },
+    {
+      "name": "tools/list (7 tools, model view)",
+      "kind": "definitions",
+      "role": "support",
+      "ours": {
+        "bytes": 7162,
+        "tokens_o200k": 1752,
+        "tokens_cl100k": 1728
+      },
+      "note": "name + description + input schema, what the model is given"
+    },
+    {
+      "name": "resources/list + templates/list + prompts/list",
+      "kind": "definitions",
+      "role": "support",
+      "ours": {
+        "bytes": 3402,
+        "tokens_o200k": 733,
+        "tokens_cl100k": 735
+      }
+    },
+    {
+      "name": "tools/list (9 tools, wire JSON)",
+      "kind": "definitions",
+      "role": "manager",
+      "ours": {
+        "bytes": 11401,
+        "tokens_o200k": 2824,
+        "tokens_cl100k": 2775
+      }
+    },
+    {
+      "name": "tools/list (9 tools, model view)",
+      "kind": "definitions",
+      "role": "manager",
+      "ours": {
+        "bytes": 9493,
+        "tokens_o200k": 2365,
+        "tokens_cl100k": 2323
+      },
+      "note": "name + description + input schema, what the model is given"
+    },
+    {
+      "name": "resources/list + templates/list + prompts/list",
+      "kind": "definitions",
+      "role": "manager",
+      "ours": {
+        "bytes": 3734,
+        "tokens_o200k": 807,
+        "tokens_cl100k": 808
+      }
+    },
+    {
+      "name": "whoami",
+      "kind": "tool",
+      "role": "support",
+      "ours": {
+        "bytes": 85,
+        "tokens_o200k": 26,
+        "tokens_cl100k": 26
+      },
+      "raw": {
+        "bytes": 85,
+        "tokens_o200k": 26,
+        "tokens_cl100k": 26
+      },
+      "raw_endpoints": "GET /me",
+      "ratio_o200k": 1.0
+    },
+    {
+      "name": "get_order (3 lines, refund, 5000-char injection comment)",
+      "kind": "tool",
+      "role": "support",
+      "ours": {
+        "bytes": 2704,
+        "tokens_o200k": 844,
+        "tokens_cl100k": 838
+      },
+      "raw": {
+        "bytes": 7776,
+        "tokens_o200k": 2199,
+        "tokens_cl100k": 2151
+      },
+      "raw_endpoints": "GET /orders/{id} + /history?limit=20",
+      "ratio_o200k": 0.384,
+      "note": "comment cut to 600 characters and fenced; full text via deskapi://orders/{id}"
+    },
+    {
+      "name": "get_order (2 lines, no comment)",
+      "kind": "tool",
+      "role": "support",
+      "ours": {
+        "bytes": 1108,
+        "tokens_o200k": 386,
+        "tokens_cl100k": 382
+      },
+      "raw": {
+        "bytes": 1610,
+        "tokens_o200k": 557,
+        "tokens_cl100k": 554
+      },
+      "raw_endpoints": "GET /orders/{id} + /history?limit=20",
+      "ratio_o200k": 0.693
+    },
+    {
+      "name": "search_orders limit=20",
+      "kind": "tool",
+      "role": "support",
+      "ours": {
+        "bytes": 5735,
+        "tokens_o200k": 2153,
+        "tokens_cl100k": 2152
+      },
+      "raw": {
+        "bytes": 5111,
+        "tokens_o200k": 1659,
+        "tokens_cl100k": 1657
+      },
+      "raw_endpoints": "GET /orders?limit=20",
+      "ratio_o200k": 1.298
+    },
+    {
+      "name": "search_orders limit=50",
+      "kind": "tool",
+      "role": "support",
+      "ours": {
+        "bytes": 13909,
+        "tokens_o200k": 5117,
+        "tokens_cl100k": 5117
+      },
+      "raw": {
+        "bytes": 12385,
+        "tokens_o200k": 4006,
+        "tokens_cl100k": 4003
+      },
+      "raw_endpoints": "GET /orders?limit=50",
+      "ratio_o200k": 1.277
+    },
+    {
+      "name": "explain_price",
+      "kind": "tool",
+      "role": "support",
+      "ours": {
+        "bytes": 3117,
+        "tokens_o200k": 941,
+        "tokens_cl100k": 938
+      },
+      "raw": {
+        "bytes": 2453,
+        "tokens_o200k": 711,
+        "tokens_cl100k": 708
+      },
+      "raw_endpoints": "GET /orders/{id}/price-breakdown",
+      "ratio_o200k": 1.323
+    },
+    {
+      "name": "list_reservations limit=20",
+      "kind": "tool",
+      "role": "support",
+      "ours": {
+        "bytes": 2846,
+        "tokens_o200k": 1161,
+        "tokens_cl100k": 1161
+      },
+      "raw": {
+        "bytes": 4126,
+        "tokens_o200k": 1561,
+        "tokens_cl100k": 1561
+      },
+      "raw_endpoints": "GET /reservations?limit=20",
+      "ratio_o200k": 0.744
+    },
+    {
+      "name": "get_sales_report 7 days",
+      "kind": "tool",
+      "role": "analyst",
+      "ours": {
+        "bytes": 1200,
+        "tokens_o200k": 404,
+        "tokens_cl100k": 401
+      },
+      "raw": {
+        "bytes": 876,
+        "tokens_o200k": 289,
+        "tokens_cl100k": 286
+      },
+      "raw_endpoints": "GET /reports/sales",
+      "ratio_o200k": 1.398
+    },
+    {
+      "name": "get_sales_report 31 days",
+      "kind": "tool",
+      "role": "analyst",
+      "ours": {
+        "bytes": 4461,
+        "tokens_o200k": 1556,
+        "tokens_cl100k": 1554
+      },
+      "raw": {
+        "bytes": 2997,
+        "tokens_o200k": 1039,
+        "tokens_cl100k": 1037
+      },
+      "raw_endpoints": "GET /reports/sales",
+      "ratio_o200k": 1.498
+    },
+    {
+      "name": "get_sales_report 180 days",
+      "kind": "tool",
+      "role": "analyst",
+      "ours": {
+        "bytes": 6174,
+        "tokens_o200k": 2228,
+        "tokens_cl100k": 2225
+      },
+      "raw": {
+        "bytes": 15026,
+        "tokens_o200k": 5363,
+        "tokens_cl100k": 5360
+      },
+      "raw_endpoints": "GET /reports/sales",
+      "ratio_o200k": 0.415,
+      "note": "by_week above 31 days"
+    },
+    {
+      "name": "get_sales_report 366 days",
+      "kind": "tool",
+      "role": "analyst",
+      "ours": {
+        "bytes": 6333,
+        "tokens_o200k": 2289,
+        "tokens_cl100k": 2286
+      },
+      "raw": {
+        "bytes": 15563,
+        "tokens_o200k": 5559,
+        "tokens_cl100k": 5556
+      },
+      "raw_endpoints": "GET /reports/sales",
+      "ratio_o200k": 0.412,
+      "note": "by_week above 31 days"
+    },
+    {
+      "name": "refund_order preview (rest of order A)",
+      "kind": "tool",
+      "role": "support",
+      "ours": {
+        "bytes": 1143,
+        "tokens_o200k": 329,
+        "tokens_cl100k": 328
+      },
+      "raw": {
+        "bytes": 518,
+        "tokens_o200k": 157,
+        "tokens_cl100k": 157
+      },
+      "raw_endpoints": "POST /orders/{id}/refunds?dry_run=true",
+      "ratio_o200k": 2.096
+    },
+    {
+      "name": "refund_order confirm (one line of order B)",
+      "kind": "tool",
+      "role": "support",
+      "ours": {
+        "bytes": 785,
+        "tokens_o200k": 233,
+        "tokens_cl100k": 233
+      },
+      "raw": {
+        "bytes": 400,
+        "tokens_o200k": 125,
+        "tokens_cl100k": 124
+      },
+      "raw_endpoints": "POST /orders/{id}/refunds (the other line)",
+      "ratio_o200k": 1.864
+    },
+    {
+      "name": "resend_receipt",
+      "kind": "tool",
+      "role": "support",
+      "ours": {
+        "bytes": 117,
+        "tokens_o200k": 46,
+        "tokens_cl100k": 46
+      },
+      "raw": {
+        "bytes": 126,
+        "tokens_o200k": 51,
+        "tokens_cl100k": 51
+      },
+      "raw_endpoints": "POST /orders/{id}/receipt/resend",
+      "ratio_o200k": 0.902
+    },
+    {
+      "name": "create_promo_code preview",
+      "kind": "tool",
+      "role": "manager",
+      "ours": {
+        "bytes": 360,
+        "tokens_o200k": 99,
+        "tokens_cl100k": 99
+      },
+      "note": "no DeskAPI call (validated locally); nothing created"
+    },
+    {
+      "name": "refund_order as analyst (refused)",
+      "kind": "error",
+      "role": "analyst",
+      "ours": {
+        "bytes": 196,
+        "tokens_o200k": 47,
+        "tokens_cl100k": 47
+      },
+      "is_error": true
+    },
+    {
+      "name": "get_order unknown id",
+      "kind": "error",
+      "role": "support",
+      "ours": {
+        "bytes": 159,
+        "tokens_o200k": 38,
+        "tokens_cl100k": 38
+      },
+      "is_error": true,
+      "raw": {
+        "bytes": 202,
+        "tokens_o200k": 56,
+        "tokens_cl100k": 55
+      },
+      "raw_endpoints": "GET /orders/{id} (404)",
+      "ratio_o200k": 0.679
+    },
+    {
+      "name": "get_sales_report as support (refused)",
+      "kind": "error",
+      "role": "support",
+      "ours": {
+        "bytes": 200,
+        "tokens_o200k": 47,
+        "tokens_cl100k": 47
+      },
+      "is_error": true
+    },
+    {
+      "name": "resource deskapi://orders/{id} (order A)",
+      "kind": "resource",
+      "role": "support",
+      "ours": {
+        "bytes": 7287,
+        "tokens_o200k": 1996,
+        "tokens_cl100k": 1996
+      },
+      "raw": {
+        "bytes": 7995,
+        "tokens_o200k": 2281,
+        "tokens_cl100k": 2233
+      },
+      "raw_endpoints": "GET /orders/{id} + /history?limit=20",
+      "ratio_o200k": 0.875,
+      "note": "whole comment (cap 5000), fenced"
+    },
+    {
+      "name": "resource deskapi://policies/refunds",
+      "kind": "resource",
+      "role": "support",
+      "ours": {
+        "bytes": 1962,
+        "tokens_o200k": 452,
+        "tokens_cl100k": 455
+      },
+      "raw": {
+        "bytes": 2054,
+        "tokens_o200k": 488,
+        "tokens_cl100k": 491
+      },
+      "raw_endpoints": "GET /policies/refunds",
+      "ratio_o200k": 0.926
+    },
+    {
+      "name": "resource deskapi://templates",
+      "kind": "resource",
+      "role": "support",
+      "ours": {
+        "bytes": 672,
+        "tokens_o200k": 150,
+        "tokens_cl100k": 151
+      }
+    },
+    {
+      "name": "resource deskapi://templates/price-explanation",
+      "kind": "resource",
+      "role": "support",
+      "ours": {
+        "bytes": 720,
+        "tokens_o200k": 164,
+        "tokens_cl100k": 163
+      }
+    },
+    {
+      "name": "resource deskapi://templates/refund-over-limit",
+      "kind": "resource",
+      "role": "support",
+      "ours": {
+        "bytes": 915,
+        "tokens_o200k": 204,
+        "tokens_cl100k": 205
+      }
+    },
+    {
+      "name": "prompt investigate_double_charge",
+      "kind": "prompt",
+      "role": "manager",
+      "ours": {
+        "bytes": 1624,
+        "tokens_o200k": 355,
+        "tokens_cl100k": 357
+      }
+    },
+    {
+      "name": "prompt weekly_manager_report",
+      "kind": "prompt",
+      "role": "manager",
+      "ours": {
+        "bytes": 811,
+        "tokens_o200k": 216,
+        "tokens_cl100k": 216
+      }
+    },
+    {
+      "name": "prompt answer_customer_question",
+      "kind": "prompt",
+      "role": "manager",
+      "ours": {
+        "bytes": 994,
+        "tokens_o200k": 239,
+        "tokens_cl100k": 240
+      }
+    }
+  ]
+}

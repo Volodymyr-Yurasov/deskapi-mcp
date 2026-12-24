@@ -19,6 +19,7 @@ dev = [
     "pytest-asyncio",
     "respx",
     "ruff",
+    "tiktoken>=0.14.0",
 ]
 
 [build-system]

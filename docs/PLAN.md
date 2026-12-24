@@ -207,8 +207,8 @@ Amounts are cents plus a formatted EUR string. Ids replace nested objects, and e
 are dropped. Default `limit` is 20, maximum 50, with an opaque `next_cursor`.
 `scripts/measure_tokens.py` calls every tool on seeded data and writes
 `docs/response-sizes.md`: bytes and tokens, raw DeskAPI JSON next to our output. Tokens are
-counted with the Anthropic token-counting endpoint if a key is present; otherwise with a
-local tokenizer, labelled as an estimate.
+counted with a local tokenizer (`tiktoken`), labelled as an estimate of Claude tokens (§6
+item 14).
 
 ## 4. Layout
 
@@ -257,7 +257,7 @@ stops after each step for a summary.
 | C5 | Resources (`orders/{id}`, `policies/refunds`, `templates/*`) and prompts (2–3) | Sonnet | Listed and read through the client; templates contain no customer data |
 | C6 | Roles and HTTP: `/me` role cache, per-role tool list, hidden-tool call refused, Streamable HTTP transport, MCP token registry + `tokens add`, Origin check, `${…}` guard | Opus | Tests per role (analyst sees no `refund_order`, and calling it is refused), bad/missing bearer → 401, no token passthrough; `user_key` and `get_client` come from the same per-request context (see §6 item 10) |
 | C7 | Docker (Dockerfile, compose on DeskAPI's network) and integration tests with the real SDK client over stdio and HTTP against a running, seeded DeskAPI. The tests create their own order, pay it, refund it, and check the audit row `source=mcp` and the injection end-to-end. Compose: the token registry must be owned by the container's user with mode 0600 in a private directory (done: host directory bind-mounted read-only, `user:` = host uid:gid; Docker secrets mounted 0444 are refused), `MCP_HOST=0.0.0.0`, and `MCP_ALLOWED_HOSTS` for the Host used container-to-container (`deskapi-mcp:8765`) | Opus | `make test-integration` green on both transports (also against the container with `MCP_URL`) |
-| C8 | Token-size report, `docs/SECURITY.md`, README, `.mcp.json` + `ask` rules in DeskAPI, MCP Inspector check with screenshots (needs you for the browser part), GitHub repo `deskapi-mcp` | Sonnet | Report committed; `claude mcp list` shows `deskapi` from the project scope; screenshots in `docs/inspector/` |
+| C8 | Token-size report, `docs/SECURITY.md`, README, `.mcp.json` + `ask` rules in DeskAPI, MCP Inspector check with screenshots, GitHub repo `deskapi-mcp` | Sonnet | **Done** (§6 item 14): report committed; `claude mcp list` shows `deskapi` from the project scope (pending approval); screenshots in `docs/inspector/` |
 | C9 | *(optional)* OAuth via Keycloak in Docker | Opus | Only if time remains after C8 |
 
 ## 6. Decisions taken (without asking, per the standing instruction)
@@ -481,3 +481,43 @@ stops after each step for a summary.
     three times), so a shared-bucket limiter fails the suite (checked by mutation). Every
     registry write blanks the DeskAPI token of each revoked entry (migrates older files);
     lookup reports a blank entry without `revoked_at` as "disabled token", not "revoked".
+14. C8 finishing step. **Descriptions:** `explain_price` names
+    `deskapi://templates/price-explanation` for the customer reply and `get_order` points to
+    `deskapi://templates`. This is in the descriptions (sent once per `tools/list`), not in
+    every result. **Sizes** (`scripts/measure_tokens.py`, `docs/response-sizes.{md,json}`):
+    - Method: the SDK client over stdio, one server per role; DeskAPI's raw JSON for the same
+      data; local `tiktoken` o200k/cl100k (dev dependency) labelled as estimates of Claude
+      tokens (no API key, no paid service).
+    - Data: the script creates its own synthetic orders, including a 5000-character comment
+      with the seeded payloads.
+    - Result: the largest response is `search_orders` `limit=50` at about 5.1k tokens, far
+      under Claude Code's 10k warning and 25k limit. Compaction wins on long comments
+      (`get_order` 38% of raw) and on long reports (`by_week`, about 41%).
+    - Flat responses (`search_orders`, `explain_price`, short reports, refund previews) are
+      30–110% *larger* than raw: EUR strings sit next to the cents, and the fences add about
+      25 tokens per row. Kept on purpose. If lists must shrink, drop the duplicate cents in
+      rows (not done).
+
+    **Security write-up:** `docs/SECURITY.md` covers the threat model, 15 layers with code
+    and tests, what the server cannot solve, and what the client must do.
+
+    **DeskAPI repo:** `.mcp.json` as in GUIDE §3.6 (plus `"type": "stdio"`), and
+    `.claude/settings.json` with:
+    - `ask` for `refund_order`, `create_promo_code` and `resend_receipt` (outward-facing);
+    - `allow` for the six read-only tools, listed by name and not `mcp__deskapi__*`, so a
+      future write tool is not allowed by accident.
+
+    The syntax is from the permissions docs: `mcp__<server>__<tool>`, and project `ask`
+    rules apply before trust, `allow` rules only after it. The rest of GUIDE §5.4's baseline
+    (deny `.env`/`.local`, Bash asks, hooks) is part D. `claude mcp get deskapi` shows
+    "Pending approval": it was not approved on the user's behalf.
+
+    **Inspector 2.20.0:**
+    - CLI outputs over stdio (the `.mcp.json` command, run from `../deskapi`) and HTTP (a
+      throwaway registry and `mcp_` tokens, revoked and deleted afterwards).
+    - The CLI checks its own tool list first, so an analyst's `refund_order` stops at
+      `tool_not_found`. The server-side refusal is therefore shown with a raw JSON-RPC
+      call.
+    - Web UI screenshots were taken headlessly with Playwright and the local Chrome, over
+      stdio, with a launcher that reads the token itself, so the UI never holds a token.
+      Each PNG was checked by eye.

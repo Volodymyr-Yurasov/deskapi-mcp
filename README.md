@@ -1,117 +1,282 @@
 # deskapi-mcp
 
-MCP server (official Python `mcp` SDK, 2.4.x) that lets support staff and agents work with
-DeskAPI through its REST API only. Work in progress: see `docs/PLAN.md`.
+An MCP server that lets the support team, or an agent such as Claude Code, work with
+[DeskAPI](../deskapi) **through its REST API only**. It never touches the database. It is
+built on the official Python `mcp` SDK (2.4.x, `MCPServer`) and serves both stdio (local)
+and Streamable HTTP (remote, Docker).
 
-## Run (stdio)
+Every call acts as one DeskAPI user with that user's own token and role. DeskAPI stays the
+real authority: roles, the 200 EUR support refund cap, idempotency, and the audit log
+marked "via MCP". On top of that the server adds role-filtered lists, preview → confirm for
+writes, a per-user refund rate limit, fencing of customer-written text, and compact
+responses.
+
+- Security model, layers, tests, and the limits of the server: [`docs/SECURITY.md`](docs/SECURITY.md)
+- Response sizes in tokens, ours vs raw DeskAPI: [`docs/response-sizes.md`](docs/response-sizes.md)
+- MCP Inspector screenshots and CLI outputs: [`docs/inspector/`](docs/inspector/README.md)
+- Design and the decision log: [`docs/PLAN.md`](docs/PLAN.md)
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph Client["MCP client (Claude Code, Inspector)"]
+    M["model"] --- CC["client + permission rules<br/>ask: refund_order, create_promo_code, resend_receipt"]
+  end
+  CC -- "stdio (DESKAPI_TOKEN in env)" --> S
+  CC -- "Streamable HTTP, POST /mcp, Bearer mcp_…" --> G
+  subgraph Server["deskapi-mcp"]
+    G["HostOriginGate<br/>bad Host 421, bad Origin 403"] --> A["Bearer auth<br/>registry: sha256 of mcp_ → user's dk_"]
+    A --> S["identity middleware<br/>one RequestIdentity per request"]
+    S --> R["RoleFilter<br/>role from GET /me, cached 60 s"]
+    R --> T["tools · resources · prompts"]
+    T --> C["call() choke point, DeskAPIClient<br/>no cookies, no redirects<br/>X-DeskAPI-Client: mcp, X-Request-ID: mcp-…"]
+    T -.-> U["untrusted.py fence + sanitise<br/>shaping.py compact JSON<br/>errors.py what / next"]
+  end
+  C -- "REST with the user's own dk_ token" --> D[("DeskAPI<br/>roles · limits · audit")]
+```
+
+Over HTTP the client's `mcp_` token is never forwarded. The server looks it up in its
+registry and calls DeskAPI with the mapped user's own `dk_` token. Over stdio the process
+acts as the `DESKAPI_TOKEN` user.
+
+## What it exposes
+
+### Tools (9)
+
+| Tool | DeskAPI call | Roles | Kind |
+|---|---|---|---|
+| `whoami` | `GET /me` | all | read |
+| `search_orders(email?, order_number?, status?, date_from?, date_to?, limit=20, cursor?)` | `GET /orders` | all | read, paginated (≤ 50, `next_cursor`) |
+| `get_order(order_id)` | `GET /orders/{id}` + `/history` | all | read: items, payments, refunds, the last 20 history events; comment cut to 600 characters and fenced |
+| `explain_price(order_id)` | `GET /orders/{id}/price-breakdown` | all | read: stored pricing steps with EUR strings |
+| `list_reservations(status?, product_id?, limit=20, cursor?)` | `GET /reservations` | all | read, paginated |
+| `get_sales_report(date_from, date_to)` | `GET /reports/sales` | analyst, manager | read: `by_day`, or `by_week` over 31 days |
+| `resend_receipt(order_id)` | `POST /orders/{id}/receipt/resend` | support, manager | write, outward-facing (sends an e-mail) |
+| `refund_order(order_id, reason, items?, confirm=false, confirm_amount_cents?)` | `POST /orders/{id}/refunds` (`dry_run`, `Idempotency-Key`) | support, manager | **destructive**: preview, then confirm with the previewed amount |
+| `create_promo_code(code, kind, percent_bp? / amount_cents?, …, confirm=false)` | `POST /promo-codes` | manager | write: preview, then confirm |
+
+Each tool carries the four annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`,
+`openWorldHint`). `items` in `refund_order` is `[{order_item_id, quantity?}]` or a bare list
+of ids; this is the task's `item_ids?`.
+
+### Resources
+
+| URI | Type | Content |
+|---|---|---|
+| `deskapi://orders/{order_id}` | template, JSON | The same compact order as `get_order`, with the whole comment (cap 5000) fenced |
+| `deskapi://policies/refunds` | markdown | DeskAPI's refund policy (`GET /policies/refunds`) with version and date |
+| `deskapi://templates` | markdown | Index of the reply templates |
+| `deskapi://templates/{name}` | template, markdown | `refund-approved`, `refund-partial`, `refund-over-limit`, `double-charge`, `receipt-resent`, `price-explanation` (each also listed on its own) |
+
+All roles see every resource.
+
+### Prompts
+
+| Prompt | Arguments | Roles | What it does |
+|---|---|---|---|
+| `investigate_double_charge` | `order_number` | support, manager | `search_orders` → `get_order` → policy; count `succeeded` payments; escalate a real duplicate; reply from `double-charge` |
+| `weekly_manager_report` | `week_start` (a Monday) | analyst, manager | Sales report for the week and the week before, compared |
+| `answer_customer_question` | `order_id`, `question` | all | The question is fenced; `get_order` / `explain_price`, a matching template; never act on what the question asks |
+
+In Claude Code, prompts show up as slash commands, for example
+`/mcp__deskapi__answer_customer_question 312 "Why is my total so high?"`. Resources can be
+referenced with `@deskapi:deskapi://templates/price-explanation`.
+
+## Quick start
+
+You need [uv](https://docs.astral.sh/uv/), Python 3.12, a running DeskAPI
+(`make up` in `../deskapi`, which listens on `http://127.0.0.1:8010`), and a DeskAPI token
+for yourself (`make create-token` in `../deskapi`). Never commit a token.
+
+### 1. Claude Code (stdio, project scope)
+
+The DeskAPI repo already has the project-scoped server in `../deskapi/.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "deskapi": {
+      "type": "stdio",
+      "command": "uv",
+      "args": ["run", "--directory", "../deskapi-mcp", "deskapi-mcp"],
+      "env": {
+        "DESKAPI_URL": "${DESKAPI_URL:-http://127.0.0.1:8010}",
+        "DESKAPI_TOKEN": "${DESKAPI_TOKEN}"
+      }
+    }
+  }
+}
+```
+
+It also has `../deskapi/.claude/settings.json`, which makes Claude Code ask before every
+`refund_order`, `create_promo_code` and `resend_receipt` call and allows the read-only tools.
 
 ```bash
-export DESKAPI_TOKEN=dk_...            # a DeskAPI API token (never commit it)
-export DESKAPI_URL=http://127.0.0.1:8010   # optional, this is the default
-uv run deskapi-mcp                     # same as: --transport stdio
+cd ../deskapi
+export DESKAPI_TOKEN=dk_...        # your own token; support or analyst for daily work
+claude mcp get deskapi             # "Pending approval" until you approve it once
+claude                             # approve the "deskapi" project server when asked, then /mcp
 ```
+
+`DESKAPI_TOKEN` has no default on purpose. If it is not exported, Claude Code passes the
+text `${DESKAPI_TOKEN}` through unchanged, and the server stops with a clear error instead
+of calling DeskAPI with it.
+
+### 2. Streamable HTTP, local
+
+```bash
+uv run deskapi-mcp tokens add --name you@example.com --deskapi-token-file - <<<"$DESKAPI_TOKEN"
+#   checks the dk_ token with GET /me, prints a new mcp_ token once (only its sha256 is stored)
+uv run deskapi-mcp --transport http          # http://127.0.0.1:8765/mcp, GET /healthz
+claude mcp add --transport http deskapi-http http://127.0.0.1:8765/mcp \
+  --header "Authorization: Bearer $MCP_TOKEN"   # local scope; never put it in .mcp.json
+```
+
+The HTTP mode is stateless with JSON responses. A missing, unknown or revoked bearer gets
+401 with `WWW-Authenticate: Bearer`. An unlisted `Origin` gets 403 and an unlisted `Host`
+gets 421, checked before auth on every path.
+
+### 3. Docker
+
+```bash
+make tokens-add NAME=you@example.com DK_FILE=path/to/file-with-dk-token   # prints mcp_ once
+make docker-up            # build, start, wait until healthy; http://127.0.0.1:8765/mcp
+make docker-logs          # make docker-down stops it
+```
+
+The image runs the HTTP transport as a non-root user on a read-only root filesystem with
+all capabilities dropped. Compose joins DeskAPI's network (`DESKAPI_NETWORK`, default
+`deskapi_default`), calls `http://api:8000`, and publishes the port on `127.0.0.1` only.
+
+The registry stays on the host in `MCP_TOKENS_DIR` (default `./.local/docker`) and is
+bind-mounted read-only. The container runs as your uid:gid (the Makefile sets
+`MCP_UID`/`MCP_GID` and refuses uid 0), because the server accepts only a 0600 registry
+owned by its own user. `tokens add` and `tokens revoke` on the host apply in the running
+container without a restart. With Docker Desktop they take about 0.1 s to arrive. Other
+containers use `http://deskapi-mcp:8765/mcp`. Optional settings are in `.env.example`.
+
+## Configuration
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `DESKAPI_URL` | `http://127.0.0.1:8010` | DeskAPI base URL |
-| `DESKAPI_TOKEN` | (required for stdio) | `dk_` + 43 characters; a value starting with `${` is rejected. Ignored over HTTP |
+| `DESKAPI_URL` | `http://127.0.0.1:8010` | DeskAPI base URL (no userinfo, query or fragment; plain `http` to a non-loopback host only warns) |
+| `DESKAPI_TOKEN` | required for stdio | `dk_` + 43 characters; a value starting with `${` is rejected; ignored over HTTP |
 | `DESKAPI_CONNECT_TIMEOUT` | `3` | seconds |
 | `DESKAPI_REQUEST_TIMEOUT` | `15` | seconds |
-| `MCP_REFUND_RATE_LIMIT` | `5` | real refunds per DeskAPI user per 10 minutes |
-| `MCP_HOST` | `127.0.0.1` | HTTP bind address (`--host`) |
+| `MCP_REFUND_RATE_LIMIT` | `5` | real refunds per DeskAPI user per rolling 10 minutes (in memory) |
+| `MCP_HOST` | `127.0.0.1` | HTTP bind address (`--host`; IPv6 with or without brackets) |
 | `MCP_PORT` | `8765` | HTTP port (`--port`) |
-| `MCP_TOKENS_FILE` | `.local/mcp_tokens.json` | token registry (git-ignored, must be mode 0600) |
-| `MCP_ALLOWED_ORIGINS` | (none) | extra allowed `Origin`s, comma-separated; loopback `http://localhost:*` etc. are always allowed |
-| `MCP_ALLOWED_HOSTS` | (none) | extra allowed `Host` values (e.g. `deskapi-mcp:8765`); loopback always allowed |
+| `MCP_TOKENS_FILE` | `.local/mcp_tokens.json` | token registry (git-ignored; 0600, owned by the server's user, in a private directory) |
+| `MCP_ALLOWED_ORIGINS` | none | extra allowed `Origin`s, comma-separated (`scheme://host[:port\|:*]`); loopback is always allowed |
+| `MCP_ALLOWED_HOSTS` | none | extra allowed `Host` values (`host[:port\|:*]`, e.g. `deskapi-mcp:8765`); loopback is always allowed |
 
-Logs go to stderr; stdout carries the protocol. Tools, resources and prompts are listed
-only for the DeskAPI role of the acting user (`GET /me`, cached 60 s).
+A config error exits with code 2 and a message on stderr that never contains the token.
+Logs go to stderr (`--log-level`); stdout carries the protocol.
 
-## Run (Streamable HTTP)
-
-Clients authenticate with tokens issued by this server (`mcp_...`), each mapped to one
-DeskAPI user's own `dk_` token. The `mcp_` token is never sent to DeskAPI.
+## Token CLI (HTTP mode)
 
 ```bash
-uv run deskapi-mcp tokens add --name alice@example.com --deskapi-token-file dk.txt
-#   checks the dk_ token with GET /me (--no-verify skips), prints the new mcp_ token once
-#   on stdout (only its sha256 is stored); "-" reads stdin
-uv run deskapi-mcp tokens list                 # id, name, created, revoked (no tokens)
-uv run deskapi-mcp tokens revoke --name alice@example.com   # or --id tok_...; immediate
-uv run deskapi-mcp --transport http            # POST http://127.0.0.1:8765/mcp, GET /healthz
+uv run deskapi-mcp tokens add --name NAME --deskapi-token-file PATH|- [--no-verify]
+uv run deskapi-mcp tokens list                       # id, name, created, revoked/disabled; no secrets
+uv run deskapi-mcp tokens revoke --name NAME         # or --id tok_…; applies on the next request
+uv run deskapi-mcp tokens --file other/registry.json list   # --file overrides MCP_TOKENS_FILE
 ```
 
-Stateless with JSON responses. Missing/unknown/revoked bearer → 401 with
-`WWW-Authenticate: Bearer`; unlisted `Origin` → 403 and unlisted `Host` → 421, checked
-before auth on every path. The registry must be 0600, owned by the server's user, in a
-private directory.
+`add` prints the new `mcp_` token once on stdout and nothing else. `revoke` keeps the entry
+(id, name, hash, `revoked_at`) and blanks its DeskAPI token.
 
-## Docker
-
-The image runs the Streamable HTTP transport (`ENTRYPOINT ["deskapi-mcp"]`, default
-`--transport http`, `MCP_HOST=0.0.0.0`, port 8765, `HEALTHCHECK` on `/healthz`). Compose
-joins DeskAPI's network (external, `DESKAPI_NETWORK`, default `deskapi_default`) and calls
-`http://api:8000`; the port is published on `127.0.0.1:${MCP_HOST_PORT:-8765}` only.
+## Testing
 
 ```bash
-make up                                     # in ../deskapi: DeskAPI must be running
-make tokens-add NAME=ana@example.com DK_FILE=path/to/dk.txt   # prints the mcp_ token once
-make docker-up                              # build, start, wait until healthy
-make docker-logs                            # follow logs;  make docker-down  stops it
+make test                 # unit tests, offline (respx-mocked DeskAPI, in-memory MCP client)
+make test-integration     # real DeskAPI + the real server over stdio and HTTP (about 15 s)
+make lint                 # ruff check + format --check;  make fmt  fixes
 ```
 
-The registry lives on the host in `MCP_TOKENS_DIR` (default `./.local/docker`, git-ignored)
-and is bind-mounted read-only; the container runs as your uid:gid (`MCP_UID`/`MCP_GID`, set
-by the Makefile; `make docker-up` refuses uid 0) because the server only accepts a 0600
-registry owned by its own user in a private directory (Docker secrets, mounted 0444, would be
-refused). That mapping matters on Linux, where a bind mount keeps the host owner; Docker
-Desktop maps ownership to the container user anyway, but there a registry change takes about
-0.1 s to reach the container. Plain `docker compose up/down/logs` refuses to run without
-`MCP_UID`/`MCP_GID`: use the make targets, or prefix `MCP_UID=$(id -u) MCP_GID=$(id -g)`.
-Optional settings (`MCP_HOST_PORT`, `DESKAPI_NETWORK`, `MCP_ALLOWED_ORIGINS`,
-`MCP_REFUND_RATE_LIMIT`) go in `.env` (see `.env.example`). `make tokens-add` /
-`deskapi-mcp tokens revoke --file .local/docker/mcp_tokens.json ...` on the host take effect
-in the running container without a restart. Other containers on the network use
-`http://deskapi-mcp:8765/mcp` (allowed via `MCP_ALLOWED_HOSTS`). Hardening: read-only root
-filesystem, `/tmp` tmpfs, all capabilities dropped, `no-new-privileges`, no secrets in the
-image or the compose file.
+The integration tests need a running DeskAPI (`DESKAPI_URL`) and its dev tokens
+(`DESKAPI_TOKENS_FILE`, default `../deskapi/.local/tokens.json`). `make test-integration`
+fails without them; a plain `uv run pytest -m integration` skips with the reason. The tests
+create their own orders (`mcp-integration+<random>@example.test`), pay and refund them, and
+check the audit row `source=mcp`. These orders stay in the dev database; seeded orders are
+never changed.
 
-## Integration tests
-
-```bash
-make test-integration     # real DeskAPI + real server over stdio and HTTP (about 15 s)
-```
-
-They need a running DeskAPI (`DESKAPI_URL`, default `http://127.0.0.1:8010`) and its dev
-tokens (`DESKAPI_TOKENS_FILE`, default `../deskapi/.local/tokens.json`). Without them
-`make test-integration` fails (it sets `MCP_IT_REQUIRED=1`); a plain
-`uv run pytest -m integration` skips with the reason. `make test` excludes them (marker `integration`). They create their
-own orders (`mcp-integration+<random>@example.test`, the cheapest product, quantity 1), pay
-and refund them; these orders and their audit rows stay in the dev database. Seeded orders
-are never changed.
-
-Against the Docker container instead of a server started by the tests:
+**Docker mode:** run the same HTTP tests against the container:
 
 ```bash
 make docker-up
 MCP_URL=http://127.0.0.1:8765/mcp MCP_TOKENS_FILE=.local/docker/mcp_tokens.json make test-integration
 ```
 
-The tests add their own tokens to that registry and revoke them at the end (revoked
-entries stay in the file, without their DeskAPI token). The stdio cases still start local
-subprocesses. The refund limit (`MCP_REFUND_RATE_LIMIT`, default 5 real refunds per DeskAPI
-user per 10 minutes) lives in the container's memory, so several runs within 10 minutes can
-reach it. `make test-integration` then fails (it sets `MCP_IT_REQUIRED=1`); a plain
-`uv run pytest -m integration` with `MCP_URL` skips those tests with the reason. Raise it for
-test runs with `MCP_REFUND_RATE_LIMIT=50 make docker-up`, or restart the container. The
-server the tests start themselves runs with a limit of 2, so a limiter that stops counting
-per user makes the suite fail.
+The tests add their own tokens to that registry and revoke them at the end. The container
+keeps its refund limit in memory, so several runs within 10 minutes can reach it. Raise the
+limit with `MCP_REFUND_RATE_LIMIT=50 make docker-up`, or restart the container.
 
-## Develop
+**Response sizes:** `uv run python scripts/measure_tokens.py --markdown` measures every
+tool, resource and prompt against the raw DeskAPI JSON (see
+[`docs/response-sizes.md`](docs/response-sizes.md)).
+
+## Verify with MCP Inspector
+
+No LLM is needed. Run these from `../deskapi`, so the command is the same as in `.mcp.json`:
 
 ```bash
-make test   # unit tests, offline
-make test-integration
-make lint   # ruff check + format --check
-make fmt
+# CLI, stdio
+npx @modelcontextprotocol/inspector --cli -e DESKAPI_TOKEN="$DESKAPI_TOKEN" \
+  --method tools/list -- uv run --directory ../deskapi-mcp deskapi-mcp
+npx @modelcontextprotocol/inspector --cli -e DESKAPI_TOKEN="$DESKAPI_TOKEN" \
+  --method tools/call --tool-name get_order --tool-arg order_id=<id> \
+  -- uv run --directory ../deskapi-mcp deskapi-mcp
+
+# CLI, Streamable HTTP (server started as in Quick start 2)
+npx @modelcontextprotocol/inspector --cli http://127.0.0.1:8765/mcp --transport http \
+  --header "Authorization: Bearer $MCP_TOKEN" --method tools/list
+
+# Web UI (http://127.0.0.1:6274): connect, then Tools / Resources / Prompts
+npx @modelcontextprotocol/inspector -e DESKAPI_TOKEN="$DESKAPI_TOKEN" \
+  --transport stdio uv run --directory ../deskapi-mcp deskapi-mcp
+```
+
+These were checked with Inspector 2.20.0. The screenshots and CLI outputs are in
+[`docs/inspector/`](docs/inspector/README.md). Do not screenshot the UI's connection
+settings while a real token is configured.
+
+## Task requirements (part C) → where
+
+| Requirement | Where |
+|---|---|
+| Works through DeskAPI's API, not the DB | `tools/_common.py` `make_call`, the one choke point; [Architecture](#architecture) |
+| ≥ 8 tools: `search_orders` with pagination, `get_order`, `get_sales_report`, `resend_receipt`, `refund_order` (destructive), `list_reservations`, `create_promo_code`, `explain_price` | [Tools](#tools-9); `src/deskapi_mcp/tools/`; `tests/unit/test_read_tools.py`, `test_refund_tool.py`, `test_write_tools.py` |
+| Resources `deskapi://orders/{id}`, `deskapi://policies/refunds`, reply templates | [Resources](#resources); `resources.py`, `templates/*.md` |
+| ≥ 2 prompts (double charge, weekly report) | [Prompts](#prompts) (3); `prompts.py` |
+| stdio and Streamable HTTP (in Docker) | [Quick start](#quick-start) 1–3; `cli.py`, `server.py`, `Dockerfile`, `docker-compose.yml` |
+| HTTP auth: bearer mapped to a DeskAPI user and role | `auth.py` registry, [Token CLI](#token-cli-http-mode); SECURITY.md layers 9–10 |
+| DeskAPI rights apply through MCP; analyst cannot `refund_order`, choice justified | SECURITY.md layers 1–2 and "Why hide AND refuse"; `test_roles_visibility.py`, integration `test_refund.py` |
+| Destructive tools: annotations, confirm / dry run, limits (> 200 EUR needs a reason), audit "via MCP" | SECURITY.md layers 3–6 and 15; `tools/refunds.py`; integration `test_refund.py` (audit `source=mcp`) |
+| Prompt injection: test that the server does not amplify it, and what cannot be solved server-side | SECURITY.md layer 7, §3, §5; `test_untrusted.py`, integration `test_injection.py` |
+| Compact responses, pagination, sizes measured in tokens | [`docs/response-sizes.md`](docs/response-sizes.md), `scripts/measure_tokens.py` |
+| Errors clear to the agent (what is wrong, what next), no stack trace | `errors.py`; `test_errors.py`; SECURITY.md layer 8 |
+| Unit test per tool (mocked DeskAPI) + integration test with the real SDK client against a running server | [Testing](#testing); `tests/unit/`, `tests/integration/` |
+| Checked in MCP Inspector (screenshots in `docs/`) | [`docs/inspector/`](docs/inspector/README.md) |
+| Connected to Claude Code via `.mcp.json` in the DeskAPI repo (project scope) | `../deskapi/.mcp.json`, `../deskapi/.claude/settings.json`; [Quick start 1](#1-claude-code-stdio-project-scope) |
+| OAuth (optional) | Not done (PLAN §5 C9) |
+
+## Layout
+
+```
+src/deskapi_mcp/
+  cli.py __main__.py     transports, `tokens` subcommand, logging
+  config.py              settings and validation
+  client.py              DeskAPI HTTP client (headers, timeouts, errors, no cookies/redirects)
+  errors.py              DeskAPI code → "what went wrong, what next"
+  untrusted.py           sanitise + nonce fence
+  shaping.py             compact response builders, money formatting
+  roles.py access.py     role matrix, identity + role filter middleware
+  identity.py request_identity.py limits.py   /me cache, refund rate limit
+  auth.py                MCP token registry, bearer verifier
+  server.py              MCPServer, instructions, HTTP app, Host/Origin gate
+  tools/ resources.py prompts.py templates/*.md
+tests/unit/ tests/integration/ tests/fixtures/injections.json
+scripts/measure_tokens.py scripts/export_injections.py
+docs/PLAN.md SECURITY.md response-sizes.{md,json} inspector/
 ```

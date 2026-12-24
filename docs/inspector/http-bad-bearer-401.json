@@ -1,0 +1,8 @@
+{
+  "status": 401,
+  "www_authenticate": "Bearer error=\"invalid_token\", error_description=\"Authentication required\"",
+  "body": {
+    "error": "invalid_token",
+    "error_description": "Authentication required"
+  }
+}

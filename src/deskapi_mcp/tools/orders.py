@@ -111,7 +111,8 @@ def register(server: MCPServer, call: Call) -> None:
         description=(
             "One order in full: totals, items, payments, refunds, customer e-mail, name and "
             "comment, and the latest history events (`history`, with `history_next_cursor` "
-            f"if there are more). {FENCE_NOTE}"
+            "if there are more). Customer replies: pick a template from deskapi://templates. "
+            f"{FENCE_NOTE}"
         ),
     )
     async def get_order(order_id: OrderId) -> dict[str, Any]:
@@ -123,7 +124,8 @@ def register(server: MCPServer, call: Call) -> None:
         description=(
             "How an order's total was computed: the stored pricing steps (subtotal, discounts, "
             "shipping, tax) in order, with amounts in cents and EUR. Use it to answer "
-            "'why is the total X?'."
+            "'why is the total X?'. For the customer reply use the template "
+            "deskapi://templates/price-explanation."
         ),
     )
     async def explain_price(order_id: OrderId) -> dict[str, Any]:
