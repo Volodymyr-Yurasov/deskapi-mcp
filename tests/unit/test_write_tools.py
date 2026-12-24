@@ -51,6 +51,31 @@ async def call(server, name, args):
 # --- list_tools / roles ---------------------------------------------------------------------
 
 
+WRITE_TOOLS = {"refund_order", "resend_receipt", "create_promo_code"}
+REQUIRES_USER = "anthropic/requiresUserInteraction"
+
+
+async def test_only_write_tools_require_user_interaction(server):
+    """Claude Code prompts on every call of a tool whose `_meta` has this key set to JSON true,
+    even in bypassPermissions and despite allow rules (C8b). Read tools must not carry it."""
+    async with Client(server) as c:
+        tools = (await c.list_tools()).tools
+    assert {t.name for t in tools} == set(TOOL_ROLES), "manager sees every tool"
+    flagged = {t.name for t in tools if (t.meta or {}).get(REQUIRES_USER) is True}
+    assert flagged == WRITE_TOOLS
+    for t in tools:
+        if t.name not in WRITE_TOOLS:
+            assert REQUIRES_USER not in (t.meta or {}), t.name
+
+
+async def test_requires_user_interaction_is_on_the_wire_as_meta(server):
+    async with Client(server) as c:
+        tools = (await c.list_tools()).tools
+    wire = {t.name: t.model_dump(by_alias=True, mode="json", exclude_none=True) for t in tools}
+    assert wire["refund_order"]["_meta"][REQUIRES_USER] is True
+    assert "_meta" not in wire["get_order"] or REQUIRES_USER not in wire["get_order"]["_meta"]
+
+
 async def test_write_tool_annotations(server):
     async with Client(server) as c:
         tools = {t.name: t for t in (await c.list_tools()).tools}

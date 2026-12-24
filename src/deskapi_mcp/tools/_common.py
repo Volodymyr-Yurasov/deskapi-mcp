@@ -34,6 +34,18 @@ def read_only(title: str) -> ToolAnnotations:
     )
 
 
+# Claude Code shows a permission prompt on every call of a tool whose `tools/list` entry has
+# this `_meta` key set to JSON true, even in acceptEdits, auto and bypassPermissions, and
+# allow rules do not skip it (https://code.claude.com/docs/en/mcp, "Require approval for a
+# specific tool"). Other clients may ignore it. Only on tools that change data or send mail.
+REQUIRES_USER_INTERACTION = "anthropic/requiresUserInteraction"
+
+
+def write_meta() -> dict[str, bool]:
+    """`_meta` for write tools (C8b): a person approves every call in Claude Code."""
+    return {REQUIRES_USER_INTERACTION: True}
+
+
 def write_annotations(title: str, *, destructive: bool, idempotent: bool) -> ToolAnnotations:
     """Annotations for tools that change data (C4)."""
     return ToolAnnotations(

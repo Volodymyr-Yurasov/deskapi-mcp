@@ -83,6 +83,13 @@ line) and 2 receipt resends (MCP on A, REST on C). The promo code is only previe
 | prompt weekly_manager_report | manager | 811 | 216 / 216 | – | – | – |
 | prompt answer_customer_question | manager | 994 | 239 / 240 | – | – | – |
 
+**After C8b (not re-measured):** the three write tools now carry
+`"_meta": {"anthropic/requiresUserInteraction": true}`, about 50 bytes (roughly 10–15 tokens)
+each on the wire: about +100 bytes for support (2 write tools), +150 for manager (3), nothing
+for analyst. The model view is unchanged, since `_meta` is not part of it. The table above
+is from before that change; the script was not re-run because it writes to the DeskAPI
+database.
+
 The two tokenizers agree within 3%, so the table's conclusions do not depend on which one
 is used.
 

@@ -8,13 +8,14 @@ from pydantic import Field
 from deskapi_mcp import shaping
 from deskapi_mcp.untrusted import FenceContext
 
-from ._common import MAX_ID, Call, build, write_annotations
+from ._common import MAX_ID, Call, build, write_annotations, write_meta
 
 
 def register(server: MCPServer, call: Call) -> None:
     @server.tool(
         title="Resend receipt",
         annotations=write_annotations("Resend receipt", destructive=False, idempotent=False),
+        meta=write_meta(),
         description=(
             "Queue the receipt e-mail of a paid order again, to the customer's stored e-mail "
             "address. DeskAPI sends at most one receipt per order per 5 minutes; a second "

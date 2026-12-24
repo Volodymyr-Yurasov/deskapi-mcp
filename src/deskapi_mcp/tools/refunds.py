@@ -43,7 +43,7 @@ from deskapi_mcp.errors import DeskAPIToolError
 from deskapi_mcp.limits import RefundRateLimiter
 from deskapi_mcp.untrusted import FENCE_NOTE, FenceContext
 
-from ._common import MALFORMED, MAX_ID, Call, build, write_annotations
+from ._common import MALFORMED, MAX_ID, Call, build, write_annotations, write_meta
 
 MAX_REASON_LENGTH = 1000  # DeskAPI RefundRequest.reason (checked before stripping)
 MAX_ITEMS = 50
@@ -183,6 +183,7 @@ def register(
     @server.tool(
         title="Refund order",
         annotations=write_annotations("Refund order", destructive=True, idempotent=False),
+        meta=write_meta(),
         description=(
             "Refund an order, in two steps. Step 1 (without confirm): DeskAPI computes a "
             "dry-run preview (amount, lines, order status after, remaining refundable); "

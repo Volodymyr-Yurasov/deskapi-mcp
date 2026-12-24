@@ -18,7 +18,7 @@ from pydantic import Field
 from deskapi_mcp import shaping
 from deskapi_mcp.identity import CurrentUserGetter
 
-from ._common import Call, build, write_annotations
+from ._common import Call, build, write_annotations, write_meta
 
 CODE_RE = re.compile(r"[A-Z0-9_-]{3,32}", re.ASCII)
 MAX_AMOUNT_CENTS = 100_000_000
@@ -79,6 +79,7 @@ def register(server: MCPServer, call: Call, *, current_user: CurrentUserGetter) 
     @server.tool(
         title="Create promo code",
         annotations=write_annotations("Create promo code", destructive=False, idempotent=False),
+        meta=write_meta(),
         description=(
             "Create a promo code (managers only). Without confirm it only validates the "
             "arguments and returns a preview of exactly what would be created; nothing is "

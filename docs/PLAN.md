@@ -258,7 +258,7 @@ stops after each step for a summary.
 | C6 | Roles and HTTP: `/me` role cache, per-role tool list, hidden-tool call refused, Streamable HTTP transport, MCP token registry + `tokens add`, Origin check, `${…}` guard | Opus | Tests per role (analyst sees no `refund_order`, and calling it is refused), bad/missing bearer → 401, no token passthrough; `user_key` and `get_client` come from the same per-request context (see §6 item 10) |
 | C7 | Docker (Dockerfile, compose on DeskAPI's network) and integration tests with the real SDK client over stdio and HTTP against a running, seeded DeskAPI. The tests create their own order, pay it, refund it, and check the audit row `source=mcp` and the injection end-to-end. Compose: the token registry must be owned by the container's user with mode 0600 in a private directory (done: host directory bind-mounted read-only, `user:` = host uid:gid; Docker secrets mounted 0444 are refused), `MCP_HOST=0.0.0.0`, and `MCP_ALLOWED_HOSTS` for the Host used container-to-container (`deskapi-mcp:8765`) | Opus | `make test-integration` green on both transports (also against the container with `MCP_URL`) |
 | C8 | Token-size report, `docs/SECURITY.md`, README, `.mcp.json` + `ask` rules in DeskAPI, MCP Inspector check with screenshots, GitHub repo `deskapi-mcp` | Sonnet | **Done** (§6 item 14): report committed; `claude mcp list` shows `deskapi` from the project scope (pending approval); screenshots in `docs/inspector/` |
-| C8b | Client-side guardrails in DeskAPI's Claude Code config: deny rules for `.local/`, `.env*` and token files, `ask` for raw network Bash, PreToolUse hook `deskapi_guard.py` (write tools: deny without a human, `ask` otherwise, audit line; Bash: no token use, no direct DeskAPI HTTP; file tools: no secrets paths) with tests | Opus | **Done** (§6 item 15): hook tests green (`make test-hooks` in DeskAPI); one `claude -p` run showed the hook blocking a direct `curl` to DeskAPI; `docs/SECURITY.md` §6 |
+| C8b | Client-side guardrails in DeskAPI's Claude Code config: deny rules for `.env*` (with `!.env.example`), `.local/` and token files, `ask` for raw network Bash, PreToolUse hook `deskapi_guard.py` (write tools: deny without a human, `ask` otherwise, audit line; Bash/Monitor: no token use, no direct DeskAPI HTTP; file tools: no secrets paths) with tests in CI; `requiresUserInteraction` `_meta` on the write tools | Opus | **Done** (§6 item 15): hook tests green (`make test-hooks` in DeskAPI, also in its CI); unit and integration suites green; `claude -p` runs showed the hook blocking a direct `curl` and the deny rules with the `.env.example` carve-out; `docs/SECURITY.md` §6 |
 | C9 | *(optional)* OAuth via Keycloak in Docker | Opus | Only if time remains after C8 |
 
 ## 6. Decisions taken (without asking, per the standing instruction)
@@ -526,13 +526,21 @@ stops after each step for a summary.
     input has `permission_mode` but no documented signal for a non-interactive run, so the
     hook denies write tools in `dontAsk` and `bypassPermissions` and when the mode is missing
     or unknown, and returns `ask` otherwise; Claude Code denies an unanswerable prompt in
-    `claude -p` itself. The write-tool hook has `onFailure: "block"`; the Bash and file-tool
-    hook fails open on a crash, because the deny and ask rules still apply and a broken
-    hook should not stop all development. Input that is not JSON exits 2 for every tool. The
-    audit log keeps the reason's length, not its text (customer text, injections), and an
-    unwritable log denies the call. `.env.*` is denied for the file tools although that also
-    hides `.env.example`: allow cannot override deny, and no negation syntax is documented.
-    The `//**/` deny patterns reach the sibling repo's `.local/mcp_tokens.json` and also
-    `~/.local`. Bash checks are string matching and say so; the boundary stays the server
-    and DeskAPI. `requiresUserInteraction` on the write tools is noted as a later server
-    change, not done.
+    `claude -p` itself. The write-tool hook has `onFailure: "block"`; the Bash, Monitor and
+    file-tool hook fails open on a crash, because the deny and ask rules still apply and a
+    broken hook should not stop all development. Input that is not JSON exits 2 for every
+    tool. The audit log keeps the reason's length, not its text (customer text, injections),
+    and the full `tool_name`; it is opened with `O_NOFOLLOW` and re-chmodded 0600 on every
+    write, and a symlinked or unwritable log denies the call. Deny rules: relative `.env` and
+    `.env.*` followed by `!.env.example` (a gitignore negation carves out of relative rules
+    from the same file, not out of `/`, `~/` or `//` rules), so `.env.example` stays
+    readable; the `//**/` rules are narrowed to `deskapi-mcp/.local/**` and
+    `deskapi-mcp/.env*`, plus `tokens*.json` and `mcp_tokens*` anywhere. Content rules for
+    auth headers and DeskAPI's address apply only when a network client runs, and git commit
+    messages are not scanned for paths, which keeps `grep "Authorization:"` and
+    `git commit -m "fix .env"` usable. Bash checks are string matching and say so; the
+    boundary stays the server and DeskAPI. Server side, the three write tools carry
+    `_meta["anthropic/requiresUserInteraction"] = true` (`tools/_common.py` `write_meta`):
+    Claude Code then prompts on every call even in `bypassPermissions` and ignores allow
+    rules. Other clients may ignore the key. It adds about 50 bytes per write tool to
+    `tools/list` (`response-sizes.md`, not re-measured).
