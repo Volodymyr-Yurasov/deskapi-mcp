@@ -8,12 +8,12 @@ import ipaddress
 import os
 import re
 from collections.abc import Mapping
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
 from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 TOKEN_RE = re.compile(r"dk_[A-Za-z0-9_-]{43}")
 DEFAULT_URL = "http://127.0.0.1:8010"
@@ -58,9 +58,15 @@ class Settings(BaseSettings):
     mcp_port: int = Field(8765, ge=1, le=65535, validation_alias="MCP_PORT")
     mcp_tokens_file: str = Field(DEFAULT_TOKENS_FILE, validation_alias="MCP_TOKENS_FILE")
     # Added to the loopback defaults (http://localhost:*, http://127.0.0.1:*, http://[::1]:*).
-    mcp_allowed_origins: tuple[str, ...] = Field((), validation_alias="MCP_ALLOWED_ORIGINS")
+    # NoDecode: the env source must hand the raw comma-separated string to the validator
+    # (by default it JSON-decodes tuple fields, so `a,b` or an empty value failed).
+    mcp_allowed_origins: Annotated[tuple[str, ...], NoDecode] = Field(
+        (), validation_alias="MCP_ALLOWED_ORIGINS"
+    )
     # Added to the loopback Host defaults (localhost:*, 127.0.0.1:*, [::1]:*).
-    mcp_allowed_hosts: tuple[str, ...] = Field((), validation_alias="MCP_ALLOWED_HOSTS")
+    mcp_allowed_hosts: Annotated[tuple[str, ...], NoDecode] = Field(
+        (), validation_alias="MCP_ALLOWED_HOSTS"
+    )
 
     @field_validator("mcp_host")
     @classmethod

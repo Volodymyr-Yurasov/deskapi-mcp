@@ -13,7 +13,7 @@ Backend facts it relies on are in `../deskapi/docs/PLAN.md` (§3 roles, §4 API,
 | MCP | `mcp` 2.4.x (pinned), `MCPServer` (`mcp.server.mcpserver`; `FastMCP` was removed in 2.x) plus the low-level hooks where we need them (tool filtering per role) | Official SDK: handshake, both transports, the client used by the tests |
 | HTTP to DeskAPI | `httpx.AsyncClient` | Async, and it works with `respx` mocks |
 | Config | `pydantic-settings` | Same pattern as DeskAPI |
-| Tests | pytest, pytest-asyncio (or anyio), respx, the SDK's in-memory client and `stdio_client` / `streamablehttp_client` | Unit tests run without DeskAPI; integration tests run against the real one |
+| Tests | pytest, pytest-asyncio (or anyio), respx, the SDK's in-memory client and `stdio_client` / `streamable_http_client` | Unit tests run without DeskAPI; integration tests run against the real one |
 | Tooling | uv, ruff (same settings as DeskAPI), Docker | |
 
 ## 2. What the server exposes
@@ -169,7 +169,8 @@ cover each code.
   check for every HTTP request, `/healthz` included, before bearer auth and before the
   registry is looked at: an unlisted `Origin` gets 403 and an unlisted `Host` 421 whatever
   the token. A request without `Origin` (non-browser clients) passes. `MCP_HOST` accepts
-  IPv6 with or without brackets and binds it without. `subscriptions/listen` is not served
+  IPv6 with or without brackets and binds it without. In Docker (§6 item 13) the server binds
+  `0.0.0.0` and `MCP_ALLOWED_HOSTS=deskapi-mcp:8765` admits the container-to-container Host. `subscriptions/listen` is not served
   (-32601). The pooled DeskAPI client keeps no cookies, so nothing set for one user rides
   on another user's request.
 - **Authentication** is a bearer token **issued by the MCP server**: `mcp_` +
@@ -186,7 +187,8 @@ cover each code.
   with `WWW-Authenticate: Bearer …` and `{"error": "invalid_token", …}`. `AuthSettings` has
   no `resource_server_url`, so no OAuth metadata is served. The registry is re-read when its
   inode/size/mtime/mode changes (one `stat` per request), so `tokens revoke` works on the
-  next request without a restart; a file that turns bad fails closed. The client's `mcp_`
+  next request without a restart (through a Docker Desktop bind mount the change reaches the
+  container about 0.1 s later); a file that turns bad fails closed. The client's `mcp_`
   token is never passed to DeskAPI, and a `dk_` token sent to the MCP server is a 401 (MCP
   spec: "MUST NOT accept or transit any other tokens"). The role is always the one DeskAPI
   reports for the mapped user. `DESKAPI_TOKEN` is ignored over HTTP and the DeskAPI client
@@ -254,7 +256,7 @@ stops after each step for a summary.
 | C4 | Write tools: `refund_order` (preview/confirm, amount match, reason rule, idempotency key, session limit), `resend_receipt`, `create_promo_code` | Opus | Tests: no write without confirm, mismatch → new preview, replay, limit hit, 403/409/429 mapped |
 | C5 | Resources (`orders/{id}`, `policies/refunds`, `templates/*`) and prompts (2–3) | Sonnet | Listed and read through the client; templates contain no customer data |
 | C6 | Roles and HTTP: `/me` role cache, per-role tool list, hidden-tool call refused, Streamable HTTP transport, MCP token registry + `tokens add`, Origin check, `${…}` guard | Opus | Tests per role (analyst sees no `refund_order`, and calling it is refused), bad/missing bearer → 401, no token passthrough; `user_key` and `get_client` come from the same per-request context (see §6 item 10) |
-| C7 | Docker (Dockerfile, compose on DeskAPI's network) and integration tests with the real SDK client over stdio and HTTP against a running, seeded DeskAPI. The tests create their own order, pay it, refund it, and check the audit row `source=mcp` and the injection end-to-end. Compose: the token registry must be owned by the container's user with mode 0600 in a private directory (set `user:` to the host uid, or copy it at start; Docker secrets mounted 0444 are refused), `MCP_HOST=0.0.0.0`, and `MCP_ALLOWED_HOSTS` for the Host used container-to-container (e.g. `deskapi-mcp:8765`) | Opus | `make test-integration` green on both transports |
+| C7 | Docker (Dockerfile, compose on DeskAPI's network) and integration tests with the real SDK client over stdio and HTTP against a running, seeded DeskAPI. The tests create their own order, pay it, refund it, and check the audit row `source=mcp` and the injection end-to-end. Compose: the token registry must be owned by the container's user with mode 0600 in a private directory (done: host directory bind-mounted read-only, `user:` = host uid:gid; Docker secrets mounted 0444 are refused), `MCP_HOST=0.0.0.0`, and `MCP_ALLOWED_HOSTS` for the Host used container-to-container (`deskapi-mcp:8765`) | Opus | `make test-integration` green on both transports (also against the container with `MCP_URL`) |
 | C8 | Token-size report, `docs/SECURITY.md`, README, `.mcp.json` + `ask` rules in DeskAPI, MCP Inspector check with screenshots (needs you for the browser part), GitHub repo `deskapi-mcp` | Sonnet | Report committed; `claude mcp list` shows `deskapi` from the project scope; screenshots in `docs/inspector/` |
 | C9 | *(optional)* OAuth via Keycloak in Docker | Opus | Only if time remains after C8 |
 
@@ -414,3 +416,45 @@ stops after each step for a summary.
     concurrently with `asyncio.gather` (own role list, own `/me`, own data, own rate-limit
     bucket, DeskAPI sees only the mapped `dk_` tokens). Not done: no rate limit on failed
     bearer attempts.
+13. C7 Docker and integration tests. **Image:** two stages on `python:3.12-slim`; uv 0.13.17
+    installs from `uv.lock` (`--frozen --no-dev --no-editable`, bytecode compiled) into
+    `/opt/venv`, which is all the runtime stage gets (no sources, tests or uv). Default user
+    10001, `ENTRYPOINT ["deskapi-mcp"]`, `CMD ["--transport", "http"]`, `MCP_HOST=0.0.0.0`,
+    `EXPOSE 8765`, `HEALTHCHECK` with python `urllib` on `http://127.0.0.1:$MCP_PORT/healthz`
+    (loopback Host, always allowed). **Compose** (project `deskapi-mcp`): DeskAPI's network as
+    an external network (`DESKAPI_NETWORK`, default `deskapi_default`, alias `deskapi-mcp`),
+    `DESKAPI_URL=http://api:8000`, `MCP_ALLOWED_HOSTS=deskapi-mcp:8765`, port only on
+    `127.0.0.1:${MCP_HOST_PORT:-8765}`; read-only root fs, `/tmp` tmpfs, `cap_drop: ALL`,
+    `no-new-privileges`, no secrets. **Registry:** the host directory `MCP_TOKENS_DIR`
+    (default `./.local/docker`) is bind-mounted read-only at `/run/deskapi-mcp/tokens` and the
+    container runs as the host `uid:gid` (`MCP_UID`/`MCP_GID`, required, filled in by the
+    Makefile from `id`), so the server's owner/mode checks pass unchanged and host-side
+    `tokens add` / `revoke` apply live. A directory, not a single-file mount: the registry is
+    replaced atomically (new inode), which a file bind mount would not follow. Copy-at-start
+    was rejected because revocation would then need a restart. Make: `docker-build`,
+    `docker-up` (refuses to start without a registry), `docker-down`, `docker-logs`,
+    `tokens-add NAME= DK_FILE=` and `tokens-list` (on the host, so the file is owned by you).
+    **Bug found and fixed:** `MCP_ALLOWED_ORIGINS` / `MCP_ALLOWED_HOSTS` set in the real
+    process environment were JSON-decoded by pydantic-settings' env source before our
+    validator ran, so `a,b` or an empty value failed at startup (unit tests only passed dicts
+    to `load_settings`); the fields are now `Annotated[..., NoDecode]`, with tests through
+    `os.environ`. **Integration tests** (`tests/integration/`, marker `integration`, excluded
+    by `addopts = -m 'not integration'`; `make test-integration`): config `DESKAPI_URL`,
+    `DESKAPI_TOKENS_FILE`; skipped with the reason (session autouse fixture, so the default run
+    never touches the network) if DeskAPI is down or the tokens file is missing. Fixtures: the
+    first DeskAPI user per role; stdio via `StdioServerParameters` (`python -m deskapi_mcp`,
+    one subprocess per test); one HTTP server subprocess per session on a free port with a
+    `tmp_path` registry (0700 dir) written by `auth.add_token`, waited for via `/healthz`,
+    terminated at the end, and its log checked for token values. With `MCP_URL` +
+    `MCP_TOKENS_FILE` the same HTTP tests run against an already running server (the
+    container): tokens are added to its registry and revoked afterwards (the tests wait up to
+    3 s for the bind mount to show a change). Tests create their own orders via REST as
+    support (cheapest product with stock, qty 1, `mcp-integration+<hex>@example.test`) and
+    pay them; they stay in the dev DB. Coverage: per-role lists = `roles.py` and `whoami`;
+    read tools, resources, sales-report refusal; refund preview → wrong amount → confirm →
+    replay with audit `refund.created` `source=mcp`, actor = support, `request_id` `mcp-…`;
+    analyst refused with no `refund.denied`, then DeskAPI's own 403 + `refund.denied` via REST;
+    injection payloads compared with the local `FenceContext` for the same nonce (one fence,
+    invisible characters gone, preview writes nothing); HTTP 401s (none, `dk_`, revoked),
+    403/421 Origin/Host, `/healthz`; `resend_receipt` 202 then the wait seconds; support and
+    manager concurrently on one server, each refund audited under its own user.

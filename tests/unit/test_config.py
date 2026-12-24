@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 from deskapi_mcp.config import ConfigError, Settings, insecure_url_warning, load_settings
@@ -155,3 +157,27 @@ def test_mcp_host_forms(value, bind, url):
 def test_mcp_host_rejected(value):
     with pytest.raises(ConfigError, match="MCP_HOST"):
         load_settings({"MCP_HOST": value}, transport="http")
+
+
+@pytest.mark.parametrize("name", ["MCP_ALLOWED_ORIGINS", "MCP_ALLOWED_HOSTS"])
+@pytest.mark.parametrize("value", ["", " ", ","])
+def test_empty_allowed_lists_from_the_process_environment(monkeypatch, name, value):
+    """Compose passes `${MCP_ALLOWED_ORIGINS:-}` as an empty variable: that means none,
+    not a JSON parse error from the settings source."""
+    monkeypatch.setenv(name, value)
+    s = load_settings({name: value}, transport="http")
+    assert s.mcp_allowed_origins == () and s.mcp_allowed_hosts == ()
+
+
+def test_allowed_hosts_from_the_process_environment(monkeypatch):
+    monkeypatch.setenv("MCP_ALLOWED_HOSTS", "deskapi-mcp:8765, mcp.example.com:*")
+    monkeypatch.setenv("MCP_ALLOWED_ORIGINS", "https://app.example.com")
+    s = load_settings(dict(os.environ), transport="http")
+    assert s.mcp_allowed_hosts == ("deskapi-mcp:8765", "mcp.example.com:*")
+    assert s.mcp_allowed_origins == ("https://app.example.com",)
+
+
+def test_bad_allowed_hosts_from_the_process_environment_is_a_clear_error(monkeypatch):
+    monkeypatch.setenv("MCP_ALLOWED_HOSTS", "not a host")
+    with pytest.raises(ConfigError, match="MCP_ALLOWED_HOSTS must be"):
+        load_settings(dict(os.environ), transport="http")

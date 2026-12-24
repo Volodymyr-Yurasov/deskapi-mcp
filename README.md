@@ -46,10 +46,58 @@ Stateless with JSON responses. Missing/unknown/revoked bearer → 401 with
 before auth on every path. The registry must be 0600, owned by the server's user, in a
 private directory.
 
+## Docker
+
+The image runs the Streamable HTTP transport (`ENTRYPOINT ["deskapi-mcp"]`, default
+`--transport http`, `MCP_HOST=0.0.0.0`, port 8765, `HEALTHCHECK` on `/healthz`). Compose
+joins DeskAPI's network (external, `DESKAPI_NETWORK`, default `deskapi_default`) and calls
+`http://api:8000`; the port is published on `127.0.0.1:${MCP_HOST_PORT:-8765}` only.
+
+```bash
+make up                                     # in ../deskapi: DeskAPI must be running
+make tokens-add NAME=ana@example.com DK_FILE=path/to/dk.txt   # prints the mcp_ token once
+make docker-up                              # build, start, wait until healthy
+make docker-logs                            # follow logs;  make docker-down  stops it
+```
+
+The registry lives on the host in `MCP_TOKENS_DIR` (default `./.local/docker`, git-ignored)
+and is bind-mounted read-only; the container runs as your uid:gid (`MCP_UID`/`MCP_GID`, set
+by the Makefile) because the server only accepts a 0600 registry owned by its own user in a
+private directory (Docker secrets, mounted 0444, would be refused). `make tokens-add` /
+`deskapi-mcp tokens revoke --file .local/docker/mcp_tokens.json ...` on the host take effect
+in the running container without a restart. Other containers on the network use
+`http://deskapi-mcp:8765/mcp` (allowed via `MCP_ALLOWED_HOSTS`). Hardening: read-only root
+filesystem, `/tmp` tmpfs, all capabilities dropped, `no-new-privileges`, no secrets in the
+image or the compose file.
+
+## Integration tests
+
+```bash
+make test-integration     # real DeskAPI + real server over stdio and HTTP (about 15 s)
+```
+
+They need a running DeskAPI (`DESKAPI_URL`, default `http://127.0.0.1:8010`) and its dev
+tokens (`DESKAPI_TOKENS_FILE`, default `../deskapi/.local/tokens.json`); otherwise they are
+skipped with the reason. `make test` excludes them (marker `integration`). They create their
+own orders (`mcp-integration+<random>@example.test`, the cheapest product, quantity 1), pay
+and refund them; these orders and their audit rows stay in the dev database. Seeded orders
+are never changed.
+
+Against the Docker container instead of a server started by the tests:
+
+```bash
+make docker-up
+MCP_URL=http://127.0.0.1:8765/mcp MCP_TOKENS_FILE=.local/docker/mcp_tokens.json make test-integration
+```
+
+The tests add their own tokens to that registry and revoke them at the end (revoked
+entries stay in the file). The stdio cases still start local subprocesses.
+
 ## Develop
 
 ```bash
-make test   # pytest
+make test   # unit tests, offline
+make test-integration
 make lint   # ruff check + format --check
 make fmt
 ```

@@ -1,0 +1,51 @@
+# deskapi-mcp next to a running DeskAPI stack (`make up` in ../deskapi).
+#
+#   make tokens-add NAME=ana@example.com DK_FILE=path/to/dk.txt   # registry on the host
+#   make docker-up                                                  # build + start
+#
+# Joins DeskAPI's compose network (external) and reaches the API as http://api:8000.
+# No secrets here: tokens live only in the registry file in MCP_TOKENS_DIR.
+#
+# The registry must be 0600, owned by the server's uid, in a directory that is not
+# group/other-writable (the server refuses anything else; Docker secrets mounted 0444
+# would be refused). So the host directory is bind-mounted read-only and the container
+# runs as the host uid:gid (MCP_UID / MCP_GID, set by the Makefile from `id -u` / `id -g`).
+# Revocations made on the host (`deskapi-mcp tokens revoke`) apply on the next request.
+
+name: deskapi-mcp
+
+services:
+  deskapi-mcp:
+    build: .
+    image: deskapi-mcp:local
+    user: "${MCP_UID:?set MCP_UID (make docker-up does)}:${MCP_GID:?set MCP_GID (make docker-up does)}"
+    environment:
+      DESKAPI_URL: http://api:8000
+      MCP_HOST: 0.0.0.0
+      MCP_PORT: "8765"
+      MCP_TOKENS_FILE: /run/deskapi-mcp/tokens/mcp_tokens.json
+      # Host header used by other containers on the network; loopback is always allowed.
+      MCP_ALLOWED_HOSTS: deskapi-mcp:8765
+      MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
+    volumes:
+      - type: bind
+        source: ${MCP_TOKENS_DIR:-./.local/docker}
+        target: /run/deskapi-mcp/tokens
+        read_only: true
+    ports:
+      - "127.0.0.1:${MCP_HOST_PORT:-8765}:8765"  # local only
+    networks:
+      deskapi:
+        aliases: [deskapi-mcp]
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+networks:
+  deskapi:
+    external: true
+    name: ${DESKAPI_NETWORK:-deskapi_default}
