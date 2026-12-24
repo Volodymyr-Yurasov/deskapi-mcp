@@ -164,6 +164,59 @@ owned by its own user. `tokens add` and `tokens revoke` on the host apply in the
 container without a restart. With Docker Desktop they take about 0.1 s to arrive. Other
 containers use `http://deskapi-mcp:8765/mcp`. Optional settings are in `.env.example`.
 
+### 4. Try HTTP from Claude Code (one command)
+
+```bash
+make dev-http ROLE=analyst        # support (default), analyst or manager; DOCKER=0 = local process
+#   ...open a new chat in ../deskapi; /mcp shows deskapi-http with http://127.0.0.1:8765/mcp
+make dev-http-down                # unregister, stop, revoke the dev-* tokens
+```
+
+`make dev-http` (`scripts/dev_http.py`):
+
+1. Reads the role's seed `dk_` token from `../deskapi/.local/tokens.json`
+   (`DESKAPI_TOKENS_FILE`). It never prints it.
+2. Revokes any active `dev-*` token, then issues `dev-<role>` with
+   `deskapi-mcp tokens add --deskapi-token-file -`. The seed goes in on stdin, and the new
+   `mcp_` token stays in memory. The dev registry is `.local/dev-http/registry/` (git-ignored,
+   0700), its own `MCP_TOKENS_DIR`.
+3. Starts the server. With `DOCKER=1` it runs the compose service with
+   `MCP_TOKENS_DIR=.local/dev-http/registry`, your `MCP_UID`/`MCP_GID` and
+   `MCP_HOST_PORT=$MCP_PORT`. With `DOCKER=0` it runs `deskapi-mcp --transport http` in the
+   background, with the pid and log in `.local/dev-http/run/`. Then it waits for
+   `http://127.0.0.1:$MCP_PORT/healthz`.
+4. Registers the server in Claude Code at local scope for the `../deskapi` folder, where
+   local-scope entries are stored per project, as `deskapi-http` (`MCP_DEV_NAME`). It removes
+   an entry of that name first. The entry is `{"type": "http", "url": ..., "headersHelper":
+   "cat <repo>/.local/dev-http/claude/deskapi-http.json"}`. That file (0600) holds
+   `{"Authorization": "Bearer mcp_..."}`, and Claude Code reads it at each connect.
+5. Prints the role, URL, server name and next steps, without the token.
+
+Running it again with another role switches cleanly. A failure (DeskAPI down, no tokens
+file, unknown role, `claude`/`docker`/`uv` missing, port busy, healthz timeout, a failed
+`claude mcp add-json`) exits non-zero with a message. If it happens after the token is
+issued, the token is revoked and what was started is stopped. `make dev-http-down` is safe
+to run when nothing is running. It stops only a server that `dev-http` started. If you
+started the service with `make docker-up`, the port is busy, and `make docker-down` stops
+it.
+
+**How the token reaches Claude Code.** Never on a command line and never in
+`~/.claude.json`. The JSON passed to `claude mcp add-json` names only the helper command.
+The token sits in the 0600 header file in this repo's git-ignored `.local/`, which the
+DeskAPI project's deny rules keep from Claude's file tools. `make dev-http-down` deletes the
+file and revokes the token. We checked the alternatives:
+
+- `--header "Authorization: Bearer …"` puts the token in the process arguments and in
+  `~/.claude.json`.
+- `claude mcp add-json <name> -` reads stdin, but it is refused inside a Claude Code session
+  and still stores the token in `~/.claude.json`.
+- A `${VAR}` header needs the variable in every later `claude` session.
+
+The trade-off: Claude Code runs a `headersHelper` for a local-scope server only after you
+accept the trust dialog for `../deskapi`. Until then it connects without the header, and the
+server answers 401. The helper's absolute path is in your local Claude config, so if you move
+this repo, run `make dev-http` again.
+
 ## Configuration
 
 | Variable | Default | Meaning |
@@ -287,6 +340,6 @@ src/deskapi_mcp/
   server.py              MCPServer, instructions, HTTP app, Host/Origin gate
   tools/ resources.py prompts.py templates/*.md
 tests/unit/ tests/integration/ tests/fixtures/injections.json
-scripts/measure_tokens.py scripts/export_injections.py
+scripts/measure_tokens.py scripts/export_injections.py scripts/dev_http.py (make dev-http)
 docs/PLAN.md SECURITY.md response-sizes.{md,json} inspector/
 ```

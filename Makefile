@@ -1,4 +1,4 @@
-.PHONY: test test-integration lint fmt docker-build docker-up docker-down docker-logs tokens-add tokens-list
+.PHONY: test test-integration lint fmt docker-build docker-up docker-down docker-logs tokens-add tokens-list dev-http dev-http-down
 
 # Docker: the container runs as your uid:gid so it can read the 0600 registry it mounts.
 MCP_TOKENS_DIR ?= ./.local/docker
@@ -41,3 +41,18 @@ tokens-add:
 
 tokens-list:
 	uv run deskapi-mcp tokens --file $(MCP_TOKENS_DIR)/mcp_tokens.json list
+
+# Try the HTTP transport from Claude Code (README "Try HTTP from Claude Code"):
+#   make dev-http ROLE=analyst [DOCKER=0]   issue a dev-<role> token from DeskAPI's seed
+#                                            tokens, start the server, register deskapi-http
+#                                            in Claude Code (local scope in ../deskapi)
+#   make dev-http-down                       unregister, stop, revoke the dev-* tokens
+# MCP_DEV_NAME, MCP_PORT, DESKAPI_TOKENS_FILE and DESKAPI_URL are read from the environment.
+ROLE ?= support
+DOCKER ?= 1
+
+dev-http:
+	uv run python scripts/dev_http.py up --role "$(ROLE)" --docker "$(DOCKER)"
+
+dev-http-down:
+	uv run python scripts/dev_http.py down

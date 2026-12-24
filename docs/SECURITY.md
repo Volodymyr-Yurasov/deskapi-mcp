@@ -125,6 +125,12 @@ DeskAPI's 403 sits behind both:
 - **Keep tokens out of configs.** `.mcp.json` uses `${DESKAPI_TOKEN}` with no default.
   Export the token in your shell (or a git-ignored `.env` you source); never commit it. The
   server rejects an unexpanded `${…}` value at startup.
+- **`make dev-http` (dev only)** issues a `dev-<role>` `mcp_` token from DeskAPI's seed
+  token (sent on stdin) and registers `deskapi-http` at local scope with a `headersHelper`.
+  The token is never in process arguments and never in `~/.claude.json`. It lives only in the
+  dev registry (as a hash) and in `.local/dev-http/claude/<name>.json` (0600, git-ignored,
+  denied to Claude's file tools by the DeskAPI deny rules). `make dev-http-down` deletes that
+  file and revokes the token. A failed run rolls back the same way.
 - **Watch `amount_differs_from_confirmed`.** If a result starts with it, tell a manager.
 
 ## 5. Injection evidence
