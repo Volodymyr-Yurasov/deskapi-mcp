@@ -4,7 +4,7 @@ import secrets
 
 import pytest
 
-from .conftest import TRANSPORTS, data, error_text
+from .conftest import TRANSPORTS, data, error_text, refund_limited, skip_if_refund_limited
 
 pytestmark = pytest.mark.integration
 
@@ -42,11 +42,14 @@ async def test_refund_preview_confirm_replay_and_audit(mcp, rest, make_order, tr
         assert rest.order(oid)["refunded_cents"] == 0
 
         confirm = {**args, "confirm": True, "confirm_amount_cents": amount}
-        done = data(await c.call_tool("refund_order", confirm))
-        assert done["outcome"] == "refunded"
-        assert "amount_differs_from_confirmed" not in done
-        again = data(await c.call_tool("refund_order", confirm))
-        assert again["outcome"] == "replayed"
+        result = await c.call_tool("refund_order", confirm)
+        again = None if refund_limited(result) else await c.call_tool("refund_order", confirm)
+    # Skipped outside the client context (inside it, anyio wraps the Skipped exception).
+    skip_if_refund_limited(result)
+    done = data(result)
+    assert done["outcome"] == "refunded"
+    assert "amount_differs_from_confirmed" not in done
+    assert data(again)["outcome"] == "replayed"
 
     final = rest.order(oid)
     assert final["status"] == "refunded" and final["refunded_cents"] == amount

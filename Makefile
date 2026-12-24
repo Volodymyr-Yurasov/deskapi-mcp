@@ -9,7 +9,7 @@ test:
 
 # Needs a running DeskAPI (make up in ../deskapi). See README "Integration tests".
 test-integration:
-	uv run pytest -m integration tests/integration
+	MCP_IT_REQUIRED=1 uv run pytest -m integration tests/integration
 
 lint:
 	uv run ruff check . && uv run ruff format --check .
@@ -21,6 +21,7 @@ docker-build:
 	$(COMPOSE) build
 
 docker-up:
+	@test "$$(id -u)" != 0 -a "$${MCP_UID:-x}" != 0 || { echo "Refusing to run the container as root (uid 0): use your normal user." >&2; exit 1; }
 	@test -f $(MCP_TOKENS_DIR)/mcp_tokens.json || { echo "No registry in $(MCP_TOKENS_DIR): run make tokens-add first." >&2; exit 1; }
 	$(COMPOSE) up -d --build --wait
 

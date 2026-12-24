@@ -62,8 +62,14 @@ make docker-logs                            # follow logs;  make docker-down  st
 
 The registry lives on the host in `MCP_TOKENS_DIR` (default `./.local/docker`, git-ignored)
 and is bind-mounted read-only; the container runs as your uid:gid (`MCP_UID`/`MCP_GID`, set
-by the Makefile) because the server only accepts a 0600 registry owned by its own user in a
-private directory (Docker secrets, mounted 0444, would be refused). `make tokens-add` /
+by the Makefile; `make docker-up` refuses uid 0) because the server only accepts a 0600
+registry owned by its own user in a private directory (Docker secrets, mounted 0444, would be
+refused). That mapping matters on Linux, where a bind mount keeps the host owner; Docker
+Desktop maps ownership to the container user anyway, but there a registry change takes about
+0.1 s to reach the container. Plain `docker compose up/down/logs` refuses to run without
+`MCP_UID`/`MCP_GID`: use the make targets, or prefix `MCP_UID=$(id -u) MCP_GID=$(id -g)`.
+Optional settings (`MCP_HOST_PORT`, `DESKAPI_NETWORK`, `MCP_ALLOWED_ORIGINS`,
+`MCP_REFUND_RATE_LIMIT`) go in `.env` (see `.env.example`). `make tokens-add` /
 `deskapi-mcp tokens revoke --file .local/docker/mcp_tokens.json ...` on the host take effect
 in the running container without a restart. Other containers on the network use
 `http://deskapi-mcp:8765/mcp` (allowed via `MCP_ALLOWED_HOSTS`). Hardening: read-only root
@@ -77,8 +83,9 @@ make test-integration     # real DeskAPI + real server over stdio and HTTP (abou
 ```
 
 They need a running DeskAPI (`DESKAPI_URL`, default `http://127.0.0.1:8010`) and its dev
-tokens (`DESKAPI_TOKENS_FILE`, default `../deskapi/.local/tokens.json`); otherwise they are
-skipped with the reason. `make test` excludes them (marker `integration`). They create their
+tokens (`DESKAPI_TOKENS_FILE`, default `../deskapi/.local/tokens.json`). Without them
+`make test-integration` fails (it sets `MCP_IT_REQUIRED=1`); a plain
+`uv run pytest -m integration` skips with the reason. `make test` excludes them (marker `integration`). They create their
 own orders (`mcp-integration+<random>@example.test`, the cheapest product, quantity 1), pay
 and refund them; these orders and their audit rows stay in the dev database. Seeded orders
 are never changed.
@@ -91,7 +98,11 @@ MCP_URL=http://127.0.0.1:8765/mcp MCP_TOKENS_FILE=.local/docker/mcp_tokens.json 
 ```
 
 The tests add their own tokens to that registry and revoke them at the end (revoked
-entries stay in the file). The stdio cases still start local subprocesses.
+entries stay in the file, without their DeskAPI token). The stdio cases still start local
+subprocesses. The refund limit (`MCP_REFUND_RATE_LIMIT`, default 5 real refunds per DeskAPI
+user per 10 minutes) lives in the container's memory, so several runs within 10 minutes can
+reach it; the affected tests are then skipped with that reason. Raise it for test runs with
+`MCP_REFUND_RATE_LIMIT=50 make docker-up`, or restart the container.
 
 ## Develop
 

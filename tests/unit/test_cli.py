@@ -66,3 +66,43 @@ def test_main_warns_on_insecure_remote_url(monkeypatch, caplog):
         main([])
     assert "plain http" in caplog.text
     assert FAKE_TOKEN not in caplog.text
+
+
+def _access_record(path: str) -> logging.LogRecord:
+    # The shape uvicorn's access logger uses: client, method, path, http version, status.
+    return logging.LogRecord(
+        "uvicorn.access",
+        logging.INFO,
+        __file__,
+        1,
+        '%s - "%s %s HTTP/%s" %d',
+        ("127.0.0.1:5000", "GET", path, "1.1", 200),
+        None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("path", "logged"),
+    [("/healthz", False), ("/healthz?x=1", False), ("/mcp", True), ("/healthzz", True)],
+)
+def test_healthz_access_lines_are_not_logged(path, logged):
+    from deskapi_mcp.cli import HealthzAccessFilter
+
+    assert HealthzAccessFilter().filter(_access_record(path)) is logged
+
+
+def test_configure_logging_installs_the_healthz_filter():
+    from deskapi_mcp.cli import HealthzAccessFilter, configure_logging
+
+    configure_logging("INFO")
+    configure_logging("INFO")  # idempotent
+    filters = [f for f in logging.getLogger("uvicorn.access").filters]
+    assert sum(isinstance(f, HealthzAccessFilter) for f in filters) == 1
+    odd = logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, "odd", None, None)
+    assert HealthzAccessFilter().filter(odd) is True
+
+
+def test_health_path_matches_the_server():
+    from deskapi_mcp import cli, server
+
+    assert cli.HEALTH_PATH == server.HEALTH_PATH

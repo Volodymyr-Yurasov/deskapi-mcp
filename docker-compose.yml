@@ -9,8 +9,15 @@
 # The registry must be 0600, owned by the server's uid, in a directory that is not
 # group/other-writable (the server refuses anything else; Docker secrets mounted 0444
 # would be refused). So the host directory is bind-mounted read-only and the container
-# runs as the host uid:gid (MCP_UID / MCP_GID, set by the Makefile from `id -u` / `id -g`).
-# Revocations made on the host (`deskapi-mcp tokens revoke`) apply on the next request.
+# runs as the host uid:gid (MCP_UID / MCP_GID, set by the Makefile from `id -u` / `id -g`;
+# `make docker-up` refuses uid 0). That mapping is what makes it work on Linux, where a
+# bind mount keeps the host owner; Docker Desktop maps bind-mount ownership to the
+# container user anyway. Host-side `deskapi-mcp tokens add/revoke` apply on the next
+# request: the server stats the registry on every request. Only on Docker Desktop
+# (virtiofs attribute cache) does a change take about 0.1 s to become visible.
+#
+# Plain `docker compose ...` needs MCP_UID / MCP_GID too (it fails closed without them):
+# use the make targets, or `MCP_UID=$(id -u) MCP_GID=$(id -g) docker compose logs`.
 
 name: deskapi-mcp
 
@@ -27,6 +34,8 @@ services:
       # Host header used by other containers on the network; loopback is always allowed.
       MCP_ALLOWED_HOSTS: deskapi-mcp:8765
       MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
+      # Real refunds per DeskAPI user per rolling 10 min; in memory, kept while it runs.
+      MCP_REFUND_RATE_LIMIT: ${MCP_REFUND_RATE_LIMIT:-5}
     volumes:
       - type: bind
         source: ${MCP_TOKENS_DIR:-./.local/docker}

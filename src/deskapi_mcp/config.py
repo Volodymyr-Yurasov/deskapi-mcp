@@ -68,6 +68,13 @@ class Settings(BaseSettings):
         (), validation_alias="MCP_ALLOWED_HOSTS"
     )
 
+    @classmethod
+    def settings_customise_sources(cls, settings_cls, init_settings, *_sources, **_kw):
+        """Only the values given to the constructor: `load_settings(environ)` decides what
+        is read (the CLI passes `os.environ`), so nothing else in the process environment,
+        a dotenv file or secrets dir can slip in behind the mapping."""
+        return (init_settings,)
+
     @field_validator("mcp_host")
     @classmethod
     def _check_host(cls, v: str) -> str:

@@ -68,6 +68,20 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+HEALTH_PATH = "/healthz"  # server.HEALTH_PATH (not imported: the server module is heavy)
+
+
+class HealthzAccessFilter(logging.Filter):
+    """Drops uvicorn access lines for `/healthz` (Docker probes it every 10 s); every other
+    access line is kept."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
+            return args[2].split("?", 1)[0] != HEALTH_PATH
+        return True
+
+
 def configure_logging(level: str) -> None:
     # stdout is the protocol channel on stdio: all logging goes to stderr.
     logging.basicConfig(
@@ -78,6 +92,9 @@ def configure_logging(level: str) -> None:
     # Their INFO lines carry full URLs, including query strings (customer emails).
     for noisy in ("httpx", "httpcore"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
+    access = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, HealthzAccessFilter) for f in access.filters):
+        access.addFilter(HealthzAccessFilter())
 
 
 def _fail(message: str, code: int = 2) -> SystemExit:
@@ -216,7 +233,10 @@ def tokens_main(args: argparse.Namespace) -> None:
             entries = read_registry(path)
             print(f"{'id':<16} {'name':<32} {'created':<20} status")
             for e in entries:
-                status = f"revoked {e.revoked_at}" if e.revoked_at else "active"
+                if e.revoked_at:
+                    status = f"revoked {e.revoked_at}"
+                else:
+                    status = "active" if e.active else "disabled (no DeskAPI token)"
                 print(f"{e.id:<16} {e.name:<32} {e.created_at:<20} {status}")
         else:
             entry = revoke_token(path, token_id=args.id, name=args.name)

@@ -458,3 +458,20 @@ stops after each step for a summary.
     invisible characters gone, preview writes nothing); HTTP 401s (none, `dk_`, revoked),
     403/421 Origin/Host, `/healthz`; `resend_receipt` 202 then the wait seconds; support and
     manager concurrently on one server, each refund audited under its own user.
+    **C7 review fixes:** `revoke_token` also blanks the entry's `deskapi_token` (id, name,
+    hash and `revoked_at` stay), and an entry without one is inactive whatever `revoked_at`
+    says, so a revoked entry or a copied file never holds a usable DeskAPI token; `tokens
+    list` shows such a hand-edited entry as "disabled". `Settings` reads only the values
+    given to it (`settings_customise_sources` returns `init_settings`): `load_settings(env)`
+    alone decides, and the CLI passes `os.environ`. Uvicorn access lines for `/healthz` are
+    filtered out (Docker probes it every 10 s); other access lines stay. The base image is
+    pinned by digest (one `ARG PYTHON_IMAGE` for both stages); compose passes
+    `MCP_REFUND_RATE_LIMIT`; `make docker-up` refuses uid 0. Tests: `make test-integration`
+    sets `MCP_IT_REQUIRED=1`, so a missing DeskAPI fails instead of skipping; the HTTP
+    fixture's `try` covers issuing tokens and startup, the local registry and log are deleted
+    after the secret scan, and each stdio server's stderr is captured and scanned too; the
+    concurrent test uses the second support user; a test that meets the server's refund limit
+    (a long-running container keeps it across runs) is skipped with that reason; the
+    reservation check creates and releases its own hold; the injection cases add
+    `inj-rtl-override` and two fence forgeries (a closing marker with a made-up nonce, a
+    fake opening marker), which must come back neutralised inside one real fence.

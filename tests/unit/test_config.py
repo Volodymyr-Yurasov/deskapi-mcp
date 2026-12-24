@@ -181,3 +181,30 @@ def test_bad_allowed_hosts_from_the_process_environment_is_a_clear_error(monkeyp
     monkeypatch.setenv("MCP_ALLOWED_HOSTS", "not a host")
     with pytest.raises(ConfigError, match="MCP_ALLOWED_HOSTS must be"):
         load_settings(dict(os.environ), transport="http")
+
+
+def test_load_settings_uses_only_the_given_mapping(monkeypatch):
+    """The CLI passes os.environ explicitly; anything else in the process environment must
+    not leak in (a malformed DESKAPI_TOKEN, stray MCP_* values)."""
+    monkeypatch.setenv("DESKAPI_TOKEN", "dk_malformed")
+    monkeypatch.setenv("MCP_PORT", "not-a-port")
+    monkeypatch.setenv("MCP_ALLOWED_HOSTS", "not a host")
+    monkeypatch.setenv("DESKAPI_URL", "ftp://elsewhere")
+    s = load_settings({"DESKAPI_TOKEN": FAKE_TOKEN})
+    assert s.deskapi_token.get_secret_value() == FAKE_TOKEN
+    assert s.mcp_port == 8765 and s.mcp_allowed_hosts == ()
+    assert s.deskapi_url == "http://127.0.0.1:8010"
+
+
+def test_http_mode_drops_deskapi_token_even_with_a_bad_one_in_the_process_env(monkeypatch):
+    monkeypatch.setenv("DESKAPI_TOKEN", "${DESKAPI_TOKEN}")
+    s = load_settings(dict(os.environ), transport="http")
+    assert s.deskapi_token.get_secret_value() == ""
+    s = load_settings({}, transport="http")
+    assert s.deskapi_token.get_secret_value() == ""
+
+
+def test_stdio_mode_does_not_read_the_process_env_behind_the_mapping(monkeypatch):
+    monkeypatch.setenv("DESKAPI_TOKEN", FAKE_TOKEN)
+    with pytest.raises(ConfigError, match="DESKAPI_TOKEN is not set"):
+        load_settings({})

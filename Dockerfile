@@ -1,7 +1,11 @@
 # deskapi-mcp: Streamable HTTP MCP server for DeskAPI.
 # Build: make docker-build   Run: make docker-up (see docker-compose.yml and README).
 
-FROM python:3.12-slim AS build
+# One pinned base for both stages (the venv's python symlinks must match). To update:
+#   docker buildx imagetools inspect python:3.12-slim   (the index "Digest:")
+ARG PYTHON_IMAGE=python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
+
+FROM ${PYTHON_IMAGE} AS build
 
 COPY --from=ghcr.io/astral-sh/uv:0.13.17 /uv /bin/
 
@@ -19,7 +23,7 @@ COPY src ./src
 RUN uv sync --frozen --no-dev --no-editable
 
 
-FROM python:3.12-slim
+FROM ${PYTHON_IMAGE}
 
 ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
@@ -28,8 +32,9 @@ ENV PATH="/opt/venv/bin:$PATH" \
     MCP_PORT=8765 \
     MCP_TOKENS_FILE=/run/deskapi-mcp/tokens/mcp_tokens.json
 
-# Non-root default user. Compose overrides it with the host uid:gid so that the
-# bind-mounted token registry (0600) belongs to the server's effective uid.
+# Non-root default user. Compose runs the container as the host uid:gid instead: on Linux a
+# bind mount keeps the host owner, and the server only reads a 0600 registry owned by its
+# own uid (Docker Desktop maps bind-mount ownership to the container user anyway).
 RUN useradd --uid 10001 --user-group --no-create-home --shell /usr/sbin/nologin mcp
 
 COPY --from=build /opt/venv /opt/venv

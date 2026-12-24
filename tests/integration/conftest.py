@@ -13,7 +13,8 @@ Configuration (environment):
 
 Every module sets `pytestmark = pytest.mark.integration`, which the default run excludes
 (`addopts = -m 'not integration'`); `make test-integration` selects them. They are skipped,
-with the reason, when DeskAPI is unreachable or the tokens file is missing. Token values are only
+with the reason, when DeskAPI is unreachable or the tokens file is missing (they fail
+instead with MCP_IT_REQUIRED=1, which `make test-integration` sets). Token values are only
 ever held in memory: no assertion message, id or log line here contains one.
 
 Data: every test creates its own orders through DeskAPI's REST API (customer e-mail
@@ -41,6 +42,7 @@ import httpx
 import httpx2
 import pytest
 from mcp import Client
+from mcp.client import stdio
 from mcp.client.stdio import StdioServerParameters
 from mcp.client.streamable_http import streamable_http_client
 
@@ -74,9 +76,12 @@ def _unavailable() -> str | None:
 @pytest.fixture(scope="session", autouse=True)
 def _deskapi_available() -> None:
     """Checked only when an integration test actually runs (the default unit run deselects
-    them by marker and never touches the network)."""
+    them by marker and never touches the network). `make test-integration` sets
+    MCP_IT_REQUIRED=1: then a missing DeskAPI is a failure, not a skip."""
     reason = _unavailable()
     if reason:
+        if os.environ.get("MCP_IT_REQUIRED") == "1":
+            pytest.fail(f"{reason} (MCP_IT_REQUIRED=1)", pytrace=False)
         pytest.skip(reason)
 
 
@@ -123,19 +128,28 @@ class Rest:
         self._dk = dk
         self._ids: dict[str, int] = {}
 
-    def request(self, role: str, method: str, path: str, **kw: Any) -> httpx.Response:
-        headers = {"Authorization": f"Bearer {self._dk[role].token}", **kw.pop("headers", {})}
+    def _user(self, who: str | User) -> User:
+        return who if isinstance(who, User) else self._dk[who]
+
+    def request(self, who: str | User, method: str, path: str, **kw: Any) -> httpx.Response:
+        """`who` is a role (its first user) or a specific `User`."""
+        headers = {
+            "Authorization": f"Bearer {self._user(who).token}",
+            **kw.pop("headers", {}),
+        }
         return httpx.request(method, f"{API}{path}", headers=headers, timeout=15, **kw)
 
-    def ok(self, role: str, method: str, path: str, **kw: Any) -> Any:
-        r = self.request(role, method, path, **kw)
+    def ok(self, who: str | User, method: str, path: str, **kw: Any) -> Any:
+        r = self.request(who, method, path, **kw)
+        role = self._user(who).role
         assert r.status_code < 300, f"{method} {path} as {role}: HTTP {r.status_code} {r.text}"
         return r.json() if r.content else None
 
-    def user_id(self, role: str) -> int:
-        if role not in self._ids:
-            self._ids[role] = self.ok(role, "GET", "/me")["id"]
-        return self._ids[role]
+    def user_id(self, who: str | User) -> int:
+        email = self._user(who).email
+        if email not in self._ids:
+            self._ids[email] = self.ok(who, "GET", "/me")["id"]
+        return self._ids[email]
 
     def order(self, order_id: int) -> dict[str, Any]:
         return self.ok("support", "GET", f"/orders/{order_id}")
@@ -207,15 +221,18 @@ def _server_env(**extra: str) -> dict[str, str]:
 
 
 @asynccontextmanager
-async def stdio_client(user: User) -> AsyncIterator[Client]:
+async def stdio_client(user: User, log_path: Path) -> AsyncIterator[Client]:
+    """The server's stderr (its whole log, INFO and up) goes to `log_path`, which the
+    caller scans for token values afterwards."""
     params = StdioServerParameters(
         command=sys.executable,
-        args=["-m", "deskapi_mcp", "--log-level", "WARNING"],
+        args=["-m", "deskapi_mcp", "--log-level", "INFO"],
         env=_server_env(DESKAPI_TOKEN=user.token),
         cwd=str(REPO),
     )
-    async with Client(params) as client:
-        yield client
+    with log_path.open("a", encoding="utf-8") as errlog:
+        async with Client(stdio.stdio_client(params, errlog=errlog)) as client:
+            yield client
 
 
 def _free_port() -> int:
@@ -299,35 +316,38 @@ def _wait_token_accepted(server: HttpServer, timeout: float = 5) -> None:
 
 @pytest.fixture(scope="session")
 def http_server(dk, tmp_path_factory) -> Iterator[HttpServer]:
+    proc: subprocess.Popen | None = None
+    log: Any = None
+    work: Path | None = None
     if EXTERNAL_MCP_URL:
         server = HttpServer(EXTERNAL_MCP_URL, Path(os.environ["MCP_TOKENS_FILE"]))
-        _wait_healthy(server.base, None)
-        proc = None
     else:
         work = tmp_path_factory.mktemp("mcp-http")
         work.chmod(0o700)
-        registry = work / "mcp_tokens.json"
-        port = _free_port()
-        server = HttpServer(f"http://127.0.0.1:{port}/mcp", registry)
-    for role in ROLES:
-        server.ids[role], server.tokens[role] = server.issue(role, dk[role])
-    if EXTERNAL_MCP_URL:
-        _wait_token_accepted(server)
-    if not EXTERNAL_MCP_URL:
-        log = (work / "server.log").open("wb")
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "deskapi_mcp", "--transport", "http", "--port", str(port)],
-            env=_server_env(MCP_TOKENS_FILE=str(registry)),
-            cwd=str(REPO),
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-        )
-        _wait_healthy(server.base, proc)
+        server = HttpServer(f"http://127.0.0.1:{_free_port()}/mcp", work / "mcp_tokens.json")
     try:
+        # Everything that can fail or hang is inside the try: the finally always stops the
+        # subprocess and revokes (local: deletes) what was issued.
+        for role in ROLES:
+            server.ids[role], server.tokens[role] = server.issue(role, dk[role])
+        if EXTERNAL_MCP_URL:
+            _wait_healthy(server.base, None)
+            _wait_token_accepted(server)
+        else:
+            assert work is not None
+            log = (work / "server.log").open("wb")
+            port = server.base.rsplit(":", 1)[1]
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "deskapi_mcp", "--transport", "http", "--port", port],
+                env=_server_env(MCP_TOKENS_FILE=str(server.registry)),
+                cwd=str(REPO),
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
+            _wait_healthy(server.base, proc)
         yield server
     finally:
-        server.revoke_all()
         if proc is not None:
             proc.terminate()
             try:
@@ -335,27 +355,47 @@ def http_server(dk, tmp_path_factory) -> Iterator[HttpServer]:
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait(5)
+        if log is not None:
             log.close()
-            _assert_log_has_no_secrets(work / "server.log", dk, server)
+        server.revoke_all()
+        if work is not None:
+            # The local registry held DeskAPI tokens: remove it, and the log once scanned.
+            try:
+                server_log = work / "server.log"
+                if server_log.exists():
+                    _assert_log_has_no_secrets(server_log, dk, server.tokens)
+            finally:
+                for leftover in work.iterdir():
+                    leftover.unlink()
 
 
-def _assert_log_has_no_secrets(path: Path, dk: dict[str, User], server: HttpServer) -> None:
+def _assert_log_has_no_secrets(
+    path: Path, dk: dict[str, User], mcp_tokens: dict[str, str] | None = None
+) -> None:
     text = path.read_text(encoding="utf-8", errors="replace")
     leaked = [u.role for u in dk.values() if u.token in text]
-    leaked += [r for r, t in server.tokens.items() if t in text]
+    leaked += [r for r, t in (mcp_tokens or {}).items() if t in text]
     assert not leaked, f"server log contains a token value (roles {leaked})"
 
 
 @pytest.fixture
-def mcp(dk, http_server):
-    """`async with mcp(transport, role) as client`: an SDK client acting as that role."""
+def mcp(dk, users, http_server, tmp_path):
+    """`async with mcp(transport, role) as client`: an SDK client acting as that role. The
+    stdio servers' logs are scanned for token values after the test."""
+    logs: list[Path] = []
 
     def open_client(transport: str, role: str):
         if transport == "stdio":
-            return stdio_client(dk[role])
+            logs.append(tmp_path / f"stdio-{len(logs)}.log")
+            return stdio_client(dk[role], logs[-1])
         return http_server.client(http_server.tokens[role])
 
-    return open_client
+    yield open_client
+    every_user = {f"{u.role}-{u.email}": u for us in users.values() for u in us}
+    for path in logs:
+        if path.exists():
+            _assert_log_has_no_secrets(path, every_user)
+            path.unlink()
 
 
 # --- result helpers -------------------------------------------------------------------------
@@ -370,3 +410,22 @@ def data(result) -> dict[str, Any]:
 def error_text(result) -> str:
     assert result.is_error, f"expected an error, got {result.structured_content}"
     return result.content[0].text
+
+
+REFUND_LIMIT_TEXT = "Refund limit reached"
+
+
+def refund_limited(result) -> bool:
+    return bool(result.is_error and REFUND_LIMIT_TEXT in result.content[0].text)
+
+
+def skip_if_refund_limited(result) -> None:
+    """The server's per-user refund limit (MCP_REFUND_RATE_LIMIT, default 5 per 10 minutes)
+    lives in memory. A long-running server (the Docker container) keeps it across test
+    runs, so repeated runs can exhaust it: that is an environment condition, not a pass."""
+    if refund_limited(result):
+        pytest.skip(
+            "the server's refund rate limit was reached (MCP_REFUND_RATE_LIMIT, default 5 real "
+            "refunds per DeskAPI user per 10 minutes, kept while the server runs). Wait, "
+            "restart the server, or raise it (e.g. MCP_REFUND_RATE_LIMIT=50 make docker-up)."
+        )

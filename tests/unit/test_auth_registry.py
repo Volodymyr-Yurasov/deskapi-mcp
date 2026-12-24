@@ -306,3 +306,53 @@ def test_refused_before_any_lock_or_temp_file(path, op, bad):
         assert path.read_bytes() == before
     finally:
         os.chmod(path.parent, 0o700)
+
+
+# --- revoked entries hold no DeskAPI token (C7 review) ---------------------------------------
+
+
+def test_revoke_blanks_the_deskapi_token_on_disk(path):
+    entry, token = add_token(path, "alice", DK_A)
+    add_token(path, "bob", DK_B)
+    revoked = revoke_token(path, token_id=entry.id)
+    assert revoked.deskapi_token.get_secret_value() == ""
+    text = path.read_text()
+    assert DK_A not in text and DK_B in text
+    raw = {e["id"]: e for e in json.loads(text)["tokens"]}[entry.id]
+    assert raw["deskapi_token"] == ""
+    assert raw["token_sha256"] == hash_token(token) and raw["name"] == "alice"
+    assert raw["revoked_at"] is not None
+    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    (reread,) = [e for e in read_registry(path) if e.id == entry.id]
+    assert not reread.active
+
+
+async def test_blanked_entry_is_refused_even_without_revoked_at(path, caplog):
+    """A hand-edited entry with no DeskAPI token can never map to a user."""
+    entry, token = add_token(path, "alice", DK_A)
+    data = json.loads(path.read_text())
+    data["tokens"][0]["deskapi_token"] = ""
+    path.write_text(json.dumps(data))
+    os.chmod(path, 0o600)
+    reg = TokenRegistry(path)
+    assert reg.active_count() == 0
+    found, reason = reg.lookup(token)
+    assert found is None and reason == f"revoked token {entry.id}"
+    assert await RegistryTokenVerifier(reg).verify_token(token) is None
+
+
+def test_blank_deskapi_token_does_not_block_a_new_token_with_that_name(path):
+    entry, _ = add_token(path, "alice", DK_A)
+    revoke_token(path, token_id=entry.id)
+    new, token = add_token(path, "alice", DK_B)
+    assert TokenRegistry(path).lookup(token)[0] == new
+
+
+def test_malformed_nonblank_deskapi_token_still_invalid(path):
+    add_token(path, "alice", DK_A)
+    data = json.loads(path.read_text())
+    data["tokens"][0]["deskapi_token"] = "dk_short"
+    path.write_text(json.dumps(data))
+    os.chmod(path, 0o600)
+    with pytest.raises(RegistryError, match="deskapi_token"):
+        read_registry(path)

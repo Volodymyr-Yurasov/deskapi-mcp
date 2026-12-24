@@ -67,7 +67,8 @@ class TokenEntry:
 
     @property
     def active(self) -> bool:
-        return self.revoked_at is None
+        # A revoked entry keeps no DeskAPI token; an entry without one never maps to a user.
+        return self.revoked_at is None and bool(self.deskapi_token.get_secret_value())
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -127,6 +128,8 @@ def _parse_entry(raw: Any, n: int) -> TokenEntry:
     }
     for key, pattern in checks.items():
         value = raw.get(key)
+        if key == "deskapi_token" and value == "":
+            continue  # blanked by `revoke_token`: the entry is inactive
         if not isinstance(value, str) or not pattern.fullmatch(value):
             raise RegistryError(f"{where} has a missing or invalid {key!r}.")
     revoked = raw.get("revoked_at")
@@ -286,7 +289,9 @@ def revoke_token(path: Path, *, token_id: str | None = None, name: str | None = 
         if not matches:
             raise RegistryError("No active token matches.")
         index = matches[0]
-        entries[index] = replace(entries[index], revoked_at=_now())
+        # Keep id, name, hash and time for the record; drop the DeskAPI token, so a
+        # revoked entry (or a copy of the file) never holds a usable credential.
+        entries[index] = replace(entries[index], revoked_at=_now(), deskapi_token=SecretStr(""))
         write_registry(path, entries)
     return entries[index]
 
