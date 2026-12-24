@@ -192,6 +192,11 @@ def read_registry(path: Path) -> list[TokenEntry]:
 def write_registry(path: Path, entries: list[TokenEntry]) -> None:
     """Write atomically: a 0600 temp file in the same directory, fsync, `os.replace`."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # Migration: registries written before revocation blanked the DeskAPI token may still
+    # hold one in revoked entries; every write drops it.
+    entries = [
+        replace(e, deskapi_token=SecretStr("")) if e.revoked_at is not None else e for e in entries
+    ]
     body = json.dumps(
         {"version": REGISTRY_VERSION, "tokens": [e.to_json() for e in entries]}, indent=2
     )
@@ -343,8 +348,10 @@ class TokenRegistry:
         entry = self._by_hash.get(digest)
         if entry is None or not hmac.compare_digest(entry.token_sha256, digest):
             return None, "unknown token"
-        if not entry.active:
+        if entry.revoked_at is not None:
             return None, f"revoked token {entry.id}"
+        if not entry.active:  # no DeskAPI token, e.g. a hand-edited entry
+            return None, f"disabled token {entry.id}"
         return entry, "ok"
 
     def active_count(self) -> int:

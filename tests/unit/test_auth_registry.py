@@ -337,8 +337,11 @@ async def test_blanked_entry_is_refused_even_without_revoked_at(path, caplog):
     reg = TokenRegistry(path)
     assert reg.active_count() == 0
     found, reason = reg.lookup(token)
-    assert found is None and reason == f"revoked token {entry.id}"
-    assert await RegistryTokenVerifier(reg).verify_token(token) is None
+    assert found is None and reason == f"disabled token {entry.id}"
+    with caplog.at_level(logging.INFO, logger="deskapi_mcp.auth"):
+        assert await RegistryTokenVerifier(reg).verify_token(token) is None
+    assert f"Rejected a bearer token: disabled token {entry.id}" in caplog.text
+    assert "revoked token" not in caplog.text and DK_A not in caplog.text
 
 
 def test_blank_deskapi_token_does_not_block_a_new_token_with_that_name(path):
@@ -356,3 +359,41 @@ def test_malformed_nonblank_deskapi_token_still_invalid(path):
     os.chmod(path, 0o600)
     with pytest.raises(RegistryError, match="deskapi_token"):
         read_registry(path)
+
+
+def _rewrite(path, mutate):
+    data = json.loads(path.read_text())
+    mutate(data["tokens"])
+    path.write_text(json.dumps(data))
+    os.chmod(path, 0o600)
+
+
+@pytest.mark.parametrize("op", ["add", "revoke"])
+def test_writes_blank_tokens_left_in_older_revoked_entries(path, op):
+    """A registry written before revocation blanked tokens: the next write migrates it."""
+    old, _ = add_token(path, "old", DK_A)
+    keep, _ = add_token(path, "keep", DK_B)
+
+    def mark_revoked(tokens):
+        tokens[0]["revoked_at"] = "2026-01-01T00:00:00Z"  # still holds DK_A
+
+    _rewrite(path, mark_revoked)
+    assert DK_A in path.read_text()
+    if op == "add":
+        add_token(path, "new", DK_B)
+    else:
+        revoke_token(path, token_id=keep.id)
+    raw = {e["id"]: e for e in json.loads(path.read_text())["tokens"]}
+    assert raw[old.id]["deskapi_token"] == "" and raw[old.id]["revoked_at"] is not None
+    assert DK_A not in path.read_text()
+
+
+def test_lookup_logs_disabled_for_a_blank_entry_without_revoked_at(path, caplog):
+    entry, token = add_token(path, "alice", DK_A)
+    _rewrite(path, lambda tokens: tokens[0].update(deskapi_token=""))
+    reg = TokenRegistry(path)
+    found, reason = reg.lookup(token)
+    assert found is None and reason == f"disabled token {entry.id}"
+    other, other_token = add_token(path, "bob", DK_B)
+    revoke_token(path, token_id=other.id)
+    assert reg.lookup(other_token)[1] == f"revoked token {other.id}"

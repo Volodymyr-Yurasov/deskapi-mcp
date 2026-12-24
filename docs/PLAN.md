@@ -475,3 +475,9 @@ stops after each step for a summary.
     reservation check creates and releases its own hold; the injection cases add
     `inj-rtl-override` and two fence forgeries (a closing marker with a made-up nonce, a
     fake opening marker), which must come back neutralised inside one real fence.
+    Re-review: a refund-limit hit is skipped only against an external server (`MCP_URL`)
+    without `MCP_IT_REQUIRED`; otherwise it fails. The HTTP server the tests start runs with
+    `MCP_REFUND_RATE_LIMIT=2` (each user refunds at most twice through it, all users together
+    three times), so a shared-bucket limiter fails the suite (checked by mutation). Every
+    registry write blanks the DeskAPI token of each revoked entry (migrates older files);
+    lookup reports a blank entry without `revoked_at` as "disabled token", not "revoked".

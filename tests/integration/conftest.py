@@ -55,6 +55,7 @@ TOKENS_FILE = Path(
 )
 EXTERNAL_MCP_URL = os.environ.get("MCP_URL", "").rstrip("/")
 ROLES = ("analyst", "support", "manager")
+LOCAL_LIMIT = "2"  # MCP_REFUND_RATE_LIMIT for the HTTP server these tests start
 TRANSPORTS = ("stdio", "http")
 API = f"{DESKAPI_URL}/api/v1"
 
@@ -339,7 +340,12 @@ def http_server(dk, tmp_path_factory) -> Iterator[HttpServer]:
             port = server.base.rsplit(":", 1)[1]
             proc = subprocess.Popen(
                 [sys.executable, "-m", "deskapi_mcp", "--transport", "http", "--port", port],
-                env=_server_env(MCP_TOKENS_FILE=str(server.registry)),
+                # Tight on purpose: no DeskAPI user makes more than 2 real refunds through
+                # this server per run, but together they make 3, so a limiter that stopped
+                # counting per user fails the suite instead of passing.
+                env=_server_env(
+                    MCP_TOKENS_FILE=str(server.registry), MCP_REFUND_RATE_LIMIT=LOCAL_LIMIT
+                ),
                 cwd=str(REPO),
                 stdin=subprocess.DEVNULL,
                 stdout=log,
@@ -421,11 +427,20 @@ def refund_limited(result) -> bool:
 
 def skip_if_refund_limited(result) -> None:
     """The server's per-user refund limit (MCP_REFUND_RATE_LIMIT, default 5 per 10 minutes)
-    lives in memory. A long-running server (the Docker container) keeps it across test
-    runs, so repeated runs can exhaust it: that is an environment condition, not a pass."""
-    if refund_limited(result):
+    lives in memory. Only an external, long-running server (MCP_URL, e.g. the container)
+    can carry it over from earlier runs, so only there, and only without MCP_IT_REQUIRED,
+    is hitting it skipped. A server these tests start is fresh: hitting the limit there
+    is a bug (for instance a limiter that no longer counts per user) and fails."""
+    if not refund_limited(result):
+        return
+    message = (
+        "the server's refund rate limit was reached (MCP_REFUND_RATE_LIMIT, default 5 real "
+        "refunds per DeskAPI user per 10 minutes, kept while the server runs)"
+    )
+    if EXTERNAL_MCP_URL and os.environ.get("MCP_IT_REQUIRED") != "1":
         pytest.skip(
-            "the server's refund rate limit was reached (MCP_REFUND_RATE_LIMIT, default 5 real "
-            "refunds per DeskAPI user per 10 minutes, kept while the server runs). Wait, "
-            "restart the server, or raise it (e.g. MCP_REFUND_RATE_LIMIT=50 make docker-up)."
+            f"{message}. Wait, restart the server, or raise it "
+            "(e.g. MCP_REFUND_RATE_LIMIT=50 make docker-up)."
         )
+    where = "an external server (MCP_URL)" if EXTERNAL_MCP_URL else "a fresh server"
+    pytest.fail(f"{message} on {where}: {result.content[0].text}", pytrace=False)

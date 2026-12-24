@@ -101,8 +101,11 @@ The tests add their own tokens to that registry and revoke them at the end (revo
 entries stay in the file, without their DeskAPI token). The stdio cases still start local
 subprocesses. The refund limit (`MCP_REFUND_RATE_LIMIT`, default 5 real refunds per DeskAPI
 user per 10 minutes) lives in the container's memory, so several runs within 10 minutes can
-reach it; the affected tests are then skipped with that reason. Raise it for test runs with
-`MCP_REFUND_RATE_LIMIT=50 make docker-up`, or restart the container.
+reach it. `make test-integration` then fails (it sets `MCP_IT_REQUIRED=1`); a plain
+`uv run pytest -m integration` with `MCP_URL` skips those tests with the reason. Raise it for
+test runs with `MCP_REFUND_RATE_LIMIT=50 make docker-up`, or restart the container. The
+server the tests start themselves runs with a limit of 2, so a limiter that stops counting
+per user makes the suite fail.
 
 ## Develop
 
