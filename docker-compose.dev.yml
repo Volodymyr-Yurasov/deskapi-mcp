@@ -1,0 +1,18 @@
+# `make dev-http` (scripts/dev_http.py): the deskapi-mcp service as its own project and
+# under its own service name. Docker always adds the service name as a DNS alias, so the
+# dev container is `deskapi-mcp-dev` on deskapi_default and never answers for
+# `deskapi-mcp` (the container of `make docker-up`). The script sets MCP_NETWORK_ALIAS,
+# MCP_TOKENS_DIR (its dev registry), MCP_HOST_PORT and MCP_UID / MCP_GID.
+
+name: deskapi-mcp-dev
+
+services:
+  deskapi-mcp-dev:
+    extends:
+      file: docker-compose.yml
+      service: deskapi-mcp
+
+networks:
+  deskapi:
+    external: true
+    name: ${DESKAPI_NETWORK:-deskapi_default}

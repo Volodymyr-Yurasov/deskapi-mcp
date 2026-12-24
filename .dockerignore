@@ -19,3 +19,4 @@ build
 mcp_tokens*
 Dockerfile
 docker-compose.yml
+docker-compose.dev.yml

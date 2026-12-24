@@ -9,21 +9,28 @@
    (`DESKAPI_TOKENS_FILE`), never printing it;
 2. issues an `mcp_` token named `dev-<role>` in the dev registry
    (`.local/dev-http/registry/mcp_tokens.json`), the seed going in on stdin;
-3. starts the server: the compose service with `MCP_TOKENS_DIR` set to the dev registry
-   directory (`--docker 1`, the default), or a local `deskapi-mcp --transport http`
-   (`--docker 0`, pid and log in `.local/dev-http/run/`), and waits for `/healthz`;
+3. starts the server: with `--docker 1` (the default) `docker-compose.dev.yml`, the compose
+   service as its own project and service `deskapi-mcp-dev` (its only DNS name on DeskAPI's
+   network), with `MCP_TOKENS_DIR` set to the dev registry directory; with `--docker 0` a
+   local `deskapi-mcp --transport http` (pid and log in `.local/dev-http/run/`). Then waits
+   for `/healthz` and checks the server's output for token-shaped values;
 4. registers it in Claude Code at local scope for the DeskAPI folder, as `deskapi-http`
    (`MCP_DEV_NAME`), with a `headersHelper` that prints the bearer header from a 0600 file
    (`.local/dev-http/claude/<name>.json`). The token is never on a command line and never in
    `~/.claude.json`.
 
-A run first undoes the previous run, so a second `up` switches roles. A failure after the
-token is issued revokes it and stops what was started. `down` unregisters the server,
-stops it, revokes every `dev-*` token and deletes the header file; it is safe to run twice.
+A run first undoes the previous run, so a second `up` switches roles. A failure (or SIGINT,
+SIGTERM, SIGHUP) after the token is issued revokes it and stops what was started. An entry
+of that name that this script did not create is never removed (unless FORCE=1 on `up`), and
+the `deskapi-mcp` compose project of `make docker-up` is never touched. `down` unregisters
+our entry, stops our server, revokes every `dev-*` token and deletes the header files; each
+step runs even if another fails, and it is safe to run twice.
 
 Settings (environment): DESKAPI_DIR (default ../deskapi), DESKAPI_TOKENS_FILE,
 DESKAPI_URL (default http://127.0.0.1:8010), MCP_PORT (8765), MCP_DEV_NAME (deskapi-http),
-DEV_HTTP_DIR (.local/dev-http), DEV_HTTP_HEALTH_TIMEOUT (seconds, 60).
+FORCE (1 = replace a foreign entry), DEV_HTTP_DIR (.local/dev-http),
+DEV_HTTP_HEALTH_TIMEOUT (seconds, 60), CLAUDE_CONFIG_DIR (where Claude Code keeps
+`.claude.json`; read only, to tell our entry from a foreign one).
 """
 
 from __future__ import annotations
@@ -42,7 +49,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -51,11 +58,23 @@ REPO = Path(__file__).resolve().parents[1]
 DK_RE = re.compile(r"dk_[A-Za-z0-9_-]{43}")  # deskapi_mcp.config.TOKEN_RE
 MCP_RE = re.compile(r"mcp_[A-Za-z0-9_-]{43}")  # deskapi_mcp.auth.MCP_TOKEN_RE
 NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
+ADDED_RE = re.compile(r"Added token (tok_[0-9a-f]+) \(([^)]*)\)")
 TOKEN_PREFIX = "dev-"
+DEV_PROJECT = "deskapi-mcp-dev"  # never `deskapi-mcp`, the project of `make docker-up`
+USER_PROJECT = "deskapi-mcp"
+DEV_COMPOSE = "docker-compose.dev.yml"  # the service renamed deskapi-mcp-dev (its DNS name)
+DEV_SERVICE = "deskapi-mcp-dev"
+DEV_ALIAS = "deskapi-mcp-dev"  # network alias on deskapi_default; `deskapi-mcp` is the user's
 
 
 class DevHttpError(Exception):
     """A failure with a message for the developer (never containing a token)."""
+
+
+class Interrupted(BaseException):  # noqa: N818 - like KeyboardInterrupt
+    def __init__(self, signum: int):
+        super().__init__(signum)
+        self.signum = signum
 
 
 @dataclass
@@ -63,11 +82,14 @@ class Config:
     repo: Path
     deskapi_dir: Path
     tokens_file: Path
+    tokens_file_set: bool
     deskapi_url: str
     port: int
     name: str
+    force: bool
     state_dir: Path
     health_timeout: float
+    claude_config: Path
 
     @property
     def registry_dir(self) -> Path:
@@ -104,6 +126,7 @@ class Config:
 def load_config(env: dict[str, str] | None = None) -> Config:
     env = dict(os.environ if env is None else env)
     deskapi_dir = Path(env.get("DESKAPI_DIR") or REPO.parent / "deskapi").resolve()
+    tokens_set = bool(env.get("DESKAPI_TOKENS_FILE"))
     tokens_file = Path(env.get("DESKAPI_TOKENS_FILE") or deskapi_dir / ".local" / "tokens.json")
     try:
         port = int(env.get("MCP_PORT") or 8765)
@@ -118,15 +141,22 @@ def load_config(env: dict[str, str] | None = None) -> Config:
         timeout = float(env.get("DEV_HTTP_HEALTH_TIMEOUT") or 60)
     except ValueError:
         raise DevHttpError("DEV_HTTP_HEALTH_TIMEOUT must be a number of seconds.") from None
+    config_dir = env.get("CLAUDE_CONFIG_DIR")
+    claude_config = (
+        Path(config_dir) / ".claude.json" if config_dir else Path.home() / ".claude.json"
+    )
     return Config(
         repo=REPO,
         deskapi_dir=deskapi_dir,
         tokens_file=tokens_file,
+        tokens_file_set=tokens_set,
         deskapi_url=(env.get("DESKAPI_URL") or "http://127.0.0.1:8010").rstrip("/"),
         port=port,
         name=name,
+        force=env.get("FORCE") == "1",
         state_dir=Path(env.get("DEV_HTTP_DIR") or REPO / ".local" / "dev-http").resolve(),
         health_timeout=timeout,
+        claude_config=claude_config,
     )
 
 
@@ -142,7 +172,15 @@ def rel(path: Path, base: Path) -> str:
     return str(path) if relative.startswith("../..") else relative
 
 
-# --- steps -----------------------------------------------------------------------------------
+# --- checks before anything changes ----------------------------------------------------------
+
+
+def check_deskapi_dir(cfg: Config) -> None:
+    if not cfg.deskapi_dir.is_dir():
+        raise DevHttpError(
+            f"DeskAPI folder not found: {cfg.deskapi_dir}. Clone it next to this repo or set "
+            "DESKAPI_DIR."
+        )
 
 
 def seed_token(cfg: Config, role: str) -> tuple[str, str]:
@@ -230,19 +268,15 @@ def run(
         raise DevHttpError(f"cannot run `{cmd[0]}`{where}: is it on PATH?") from None
 
 
+# --- tokens ----------------------------------------------------------------------------------
+
+
 def tokens_cli(cfg: Config, *args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
     env = {**os.environ, "DESKAPI_URL": cfg.deskapi_url}
     cmd = [
-        "uv",
-        "run",
-        "--directory",
-        str(cfg.repo),
-        "deskapi-mcp",
-        "tokens",
-        "--file",
-        str(cfg.registry),
-        *args,
-    ]
+        "uv", "run", "--directory", str(cfg.repo), "deskapi-mcp", "tokens",
+        "--file", str(cfg.registry), *args,
+    ]  # fmt: skip
     return run(cmd, cwd=cfg.repo, stdin=stdin, env=env)
 
 
@@ -267,22 +301,16 @@ def active_dev_tokens(cfg: Config) -> list[tuple[str, str]]:
     ]
 
 
-def revoke(cfg: Config, token_id: str) -> None:
-    res = tokens_cli(cfg, "revoke", "--id", token_id)
+def revoke(cfg: Config, *, token_id: str | None = None, name: str | None = None) -> None:
+    which = ["--id", token_id] if token_id else ["--name", str(name)]
+    res = tokens_cli(cfg, "revoke", *which)
     if res.returncode != 0:
-        raise DevHttpError(f"`tokens revoke --id {token_id}` failed: {res.stderr.strip()}")
-
-
-def revoke_dev_tokens(cfg: Config) -> list[str]:
-    done = []
-    for token_id, name in active_dev_tokens(cfg):
-        revoke(cfg, token_id)
-        done.append(f"{name} ({token_id})")
-    return done
+        raise DevHttpError(f"`tokens revoke {' '.join(which)}` failed: {res.stderr.strip()}")
 
 
 def issue_token(cfg: Config, role: str, dk: str) -> tuple[str, str]:
-    """(token id, mcp_ token). The seed goes in on stdin; stdout holds only the token."""
+    """(token id, mcp_ token). The seed goes in on stdin; stdout holds only the token, stderr
+    says `Added token tok_... (name)`."""
     private_dir(cfg.state_dir)
     private_dir(cfg.registry_dir)
     name = f"{TOKEN_PREFIX}{role}"
@@ -291,14 +319,17 @@ def issue_token(cfg: Config, role: str, dk: str) -> tuple[str, str]:
         # The CLI writes only messages without secrets to stderr.
         raise DevHttpError(f"`tokens add` failed: {res.stderr.strip() or res.returncode}")
     found = [ln.strip() for ln in res.stdout.splitlines() if MCP_RE.fullmatch(ln.strip())]
-    ids = [i for i, n in active_dev_tokens(cfg) if n == name]
-    if len(found) != 1:
-        for token_id in ids:  # the CLI did add it: do not leave it active
-            revoke(cfg, token_id)
-        raise DevHttpError("`tokens add` printed no mcp_ token (unexpected output).")
-    if len(ids) != 1:
-        raise DevHttpError(f"`tokens add` succeeded but {name} is not in `tokens list`.")
-    return ids[0], found[0]
+    added = [m.group(1) for m in ADDED_RE.finditer(res.stderr) if m.group(2) == name]
+    if len(found) != 1 or len(added) != 1:
+        # The CLI did add it: never leave it active (by id when known, else by name).
+        with contextlib.suppress(DevHttpError):
+            if len(added) == 1:
+                revoke(cfg, token_id=added[0])
+            else:
+                revoke(cfg, name=name)
+        what = "no mcp_ token" if len(found) != 1 else "no `Added token tok_...` line"
+        raise DevHttpError(f"`tokens add` printed {what} (unexpected output); revoked it.")
+    return added[0], found[0]
 
 
 def write_headers(cfg: Config, token: str) -> Path:
@@ -312,6 +343,28 @@ def write_headers(cfg: Config, token: str) -> Path:
     return path
 
 
+def check_text(cfg: Config, text: str, secrets_: list[str], where: str) -> None:
+    """A token in a server log is a server bug; a seed token there must be rotated."""
+    dk_hit = DK_RE.search(text) is not None or any(
+        s in text for s in secrets_ if s.startswith("dk_")
+    )
+    mcp_hit = MCP_RE.search(text) is not None or any(
+        s in text for s in secrets_ if s.startswith("mcp_")
+    )
+    if not (dk_hit or mcp_hit):
+        return
+    message = f"a token-shaped value is in {where}; this is a bug in the server's logging."
+    if dk_hit:
+        message += (
+            " A DeskAPI dk_ token may be exposed: rotate it (`make revoke-token` and "
+            f"`make create-token`, or `make reseed`, in {rel(cfg.deskapi_dir, cfg.repo)})."
+        )
+    raise DevHttpError(message)
+
+
+# --- docker ----------------------------------------------------------------------------------
+
+
 def compose_env(cfg: Config) -> dict[str, str]:
     return {
         **os.environ,
@@ -319,28 +372,108 @@ def compose_env(cfg: Config) -> dict[str, str]:
         "MCP_GID": str(os.getgid()),
         "MCP_TOKENS_DIR": str(cfg.registry_dir),
         "MCP_HOST_PORT": str(cfg.port),
+        "MCP_NETWORK_ALIAS": DEV_ALIAS,
     }
 
 
-def docker_up(cfg: Config) -> None:
-    res = run(
-        ["docker", "compose", "up", "-d", "--build", "--wait"],
+def compose(cfg: Config, project: str, *args: str, timeout: float = 120):
+    return run(
+        ["docker", "compose", "-f", DEV_COMPOSE, "-p", project, *args],
         cwd=cfg.repo,
         env=compose_env(cfg),
-        timeout=600,
+        timeout=timeout,
     )
+
+
+def project_running(cfg: Config, project: str) -> bool:
+    res = run(
+        ["docker", "ps", "-q", "--filter", f"label=com.docker.compose.project={project}"],
+        cwd=cfg.repo,
+    )
+    if res.returncode != 0:
+        raise DevHttpError(f"`docker ps` failed: {res.stderr.strip()}")
+    return bool(res.stdout.strip())
+
+
+def docker_up(cfg: Config) -> None:
+    res = compose(cfg, DEV_PROJECT, "up", "-d", "--build", "--wait", timeout=600)
     if res.returncode != 0:
         tail = "\n".join(res.stderr.strip().splitlines()[-5:])
         raise DevHttpError(f"`docker compose up` failed:\n{tail}")
 
 
-def docker_down(cfg: Config) -> None:
-    res = run(["docker", "compose", "down"], cwd=cfg.repo, env=compose_env(cfg), timeout=120)
+def docker_down(cfg: Config, project: str = DEV_PROJECT) -> None:
+    if project == USER_PROJECT:  # never, whatever a state file says
+        raise DevHttpError("refusing to stop the deskapi-mcp project of `make docker-up`.")
+    res = compose(cfg, project, "down")
     if res.returncode != 0:
-        raise DevHttpError(f"`docker compose down` failed: {res.stderr.strip()}")
+        raise DevHttpError(f"`docker compose -p {project} down` failed: {res.stderr.strip()}")
 
 
-def local_up(cfg: Config) -> int:
+def docker_logs(cfg: Config) -> str:
+    res = compose(cfg, DEV_PROJECT, "logs", "--no-color", DEV_SERVICE)
+    return res.stdout + res.stderr
+
+
+# --- the local process -----------------------------------------------------------------------
+
+
+def _ps(*args: str) -> str:
+    return subprocess.run(
+        ["/bin/ps", *args], capture_output=True, text=True, check=False
+    ).stdout.strip()
+
+
+def lstart(pid: int) -> str:
+    return _ps("-o", "lstart=", "-p", str(pid))
+
+
+def group_members(pgid: int) -> list[tuple[int, str]]:
+    members = []
+    for line in _ps("-A", "-o", "pid=,pgid=,command=").splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[1] == str(pgid):
+            members.append((int(parts[0]), parts[2]))
+    return members
+
+
+def _is_server_command(cfg: Config, command: str, port: int) -> bool:
+    return "deskapi-mcp" in command and f"--port {port}" in command and str(cfg.repo) in command
+
+
+def _reap(pid: int) -> None:
+    with contextlib.suppress(ChildProcessError, OSError):
+        os.waitpid(pid, os.WNOHANG)
+
+
+def server_group_ok(cfg: Config, rec: dict) -> bool:
+    """True if the recorded process group still is our server (and nothing else):
+    leader (if alive) with pgid == pid and the same start time; every member running
+    `deskapi-mcp ... --port <port>` from this repo."""
+    pid, pgid, start, port = rec.get("pid"), rec.get("pgid"), rec.get("lstart"), rec.get("port")
+    if not (isinstance(pid, int) and pid == pgid and isinstance(port, int) and start):
+        return False
+    _reap(pid)
+    try:
+        os.killpg(pgid, 0)
+    except (ProcessLookupError, PermissionError):
+        return False
+    members = [(p, c) for p, c in group_members(pgid) if "<defunct>" not in c]
+    if not members or not all(_is_server_command(cfg, c, port) for _, c in members):
+        return False
+    leader_alive = any(p == pid for p, _ in members)
+    if leader_alive:
+        try:
+            if os.getpgid(pid) != pid:
+                return False
+        except ProcessLookupError:
+            return False
+        if lstart(pid) != start:
+            return False
+    return True
+
+
+def local_up(cfg: Config) -> dict:
     private_dir(cfg.run_dir)
     env = {k: v for k, v in os.environ.items() if k != "DESKAPI_TOKEN"}
     env.update(
@@ -349,7 +482,7 @@ def local_up(cfg: Config) -> int:
         MCP_PORT=str(cfg.port),
         DESKAPI_URL=cfg.deskapi_url,
     )
-    fd = os.open(cfg.log_file, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    fd = os.open(cfg.log_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "ab") as log:
         proc = subprocess.Popen(
             [
@@ -362,50 +495,75 @@ def local_up(cfg: Config) -> int:
                 "http",
                 "--port",
                 str(cfg.port),
-            ],
+            ],  # fmt: skip
             cwd=cfg.repo,
             env=env,
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=subprocess.STDOUT,
-            start_new_session=True,
+            start_new_session=True,  # its own process group: pgid == pid
         )
     cfg.pid_file.write_text(f"{proc.pid}\n", encoding="utf-8")
-    return proc.pid
+    return {"pid": proc.pid, "pgid": proc.pid, "lstart": lstart(proc.pid), "port": cfg.port}
 
 
-def _is_our_server(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except (ProcessLookupError, PermissionError):
-        return False
-    out = subprocess.run(
-        ["/bin/ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, check=False
-    ).stdout
-    return "deskapi-mcp" in out and "--transport http" in out
-
-
-def local_down(cfg: Config, pid: int) -> bool:
+def local_down(cfg: Config, rec: dict) -> bool:
+    """Stop the recorded process group if it still is ours; never signal anything else."""
     stopped = False
-    if _is_our_server(pid):
+    if server_group_ok(cfg, rec):
+        pgid = rec["pgid"]
         with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(pid, signal.SIGTERM)  # its own session: uv and the server
+            os.killpg(pgid, signal.SIGTERM)
         for _ in range(50):
-            with contextlib.suppress(ChildProcessError):
-                os.waitpid(pid, os.WNOHANG)
-            if not _is_our_server(pid):
+            _reap(pgid)
+            if not [m for m in group_members(pgid) if "<defunct>" not in m[1]]:
                 break
             time.sleep(0.1)
         else:
             with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(pid, signal.SIGKILL)
+                os.killpg(pgid, signal.SIGKILL)
+            _reap(pgid)
         stopped = True
     with contextlib.suppress(FileNotFoundError):
         cfg.pid_file.unlink()
     return stopped
 
 
-def wait_healthy(cfg: Config, pid: int | None = None) -> None:
+def listener_pids(port: int) -> list[int] | None:
+    """pids listening on 127.0.0.1:port per lsof, or None if lsof is not available."""
+    lsof = shutil.which("lsof", path=f"{os.environ.get('PATH', '')}:/usr/sbin:/sbin")
+    if lsof is None:
+        return None
+    out = subprocess.run(
+        [lsof, "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout
+    return [int(p) for p in out.split() if p.isdigit()]
+
+
+def check_listener_is_ours(cfg: Config, rec: dict) -> None:
+    """The healthz answer must come from our process group, not from something that took
+    the port between the free-port check and our bind."""
+    pids = listener_pids(cfg.port)
+    if pids is None:  # no lsof: our server must at least still be alive a moment later
+        time.sleep(0.5)
+        ok = server_group_ok(cfg, rec)
+    else:
+        groups = set()
+        for pid in pids:
+            with contextlib.suppress(ProcessLookupError):
+                groups.add(os.getpgid(pid))
+        ok = bool(pids) and groups == {rec["pgid"]}
+    if not ok:
+        raise DevHttpError(
+            f"port {cfg.port} answers, but not from the server this run started "
+            "(another process took it)."
+        )
+
+
+def wait_healthy(cfg: Config, rec: dict | None = None) -> None:
     deadline = time.monotonic() + cfg.health_timeout
     url = f"http://127.0.0.1:{cfg.port}/healthz"
     while True:
@@ -415,7 +573,7 @@ def wait_healthy(cfg: Config, pid: int | None = None) -> None:
                     return
         except (urllib.error.URLError, OSError, ValueError):
             pass
-        if pid is not None and not _is_our_server(pid):
+        if rec is not None and not server_group_ok(cfg, rec):
             raise DevHttpError(
                 f"the server exited during startup; see {rel(cfg.log_file, cfg.repo)}."
             )
@@ -424,17 +582,32 @@ def wait_healthy(cfg: Config, pid: int | None = None) -> None:
         time.sleep(0.2)
 
 
-def check_log(cfg: Config, secrets_: list[str]) -> None:
+# --- Claude Code -----------------------------------------------------------------------------
+
+
+def helper_command(headers: Path) -> str:
+    return f"cat {shlex.quote(str(headers))}"
+
+
+def claude_entry(cfg: Config, name: str) -> str:
+    """'absent', 'ours' or 'foreign' for the local-scope entry `name` of the DeskAPI folder.
+
+    `claude mcp get` does not show a headersHelper, so this reads Claude Code's config
+    (`~/.claude.json`) without printing anything from it. Ours means: the helper is exactly
+    `cat <our header file for name>`. Unreadable config counts as foreign."""
     try:
-        text = cfg.log_file.read_text(encoding="utf-8", errors="replace")
+        data = json.loads(cfg.claude_config.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return
-    if any(s in text for s in secrets_) or DK_RE.search(text) or MCP_RE.search(text):
-        cfg.log_file.unlink(missing_ok=True)
-        raise DevHttpError(
-            f"a token-shaped value was in {rel(cfg.log_file, cfg.repo)}, so it was deleted; "
-            "this is a bug in the server's logging."
-        )
+        return "absent"
+    except (OSError, UnicodeDecodeError, ValueError):
+        return "foreign"
+    project = (data.get("projects") or {}).get(str(cfg.deskapi_dir)) or {}
+    servers = project.get("mcpServers") or {}
+    if not isinstance(servers, dict) or name not in servers:
+        return "absent"
+    entry = servers[name]
+    helper = entry.get("headersHelper") if isinstance(entry, dict) else None
+    return "ours" if helper == helper_command(cfg.headers_file(name)) else "foreign"
 
 
 def claude_remove(cfg: Config, name: str) -> bool:
@@ -451,7 +624,7 @@ def claude_add(cfg: Config, headers: Path) -> None:
         "type": "http",
         "url": cfg.url,
         # No secret here: the helper prints the header from a 0600 file at connect time.
-        "headersHelper": f"cat {shlex.quote(str(headers))}",
+        "headersHelper": helper_command(headers),
     }
     res = run(
         ["claude", "mcp", "add-json", cfg.name, json.dumps(config), "-s", "local"],
@@ -474,101 +647,201 @@ def read_state(cfg: Config) -> dict:
 
 def write_state(cfg: Config, state: dict) -> None:
     private_dir(cfg.state_dir)
-    cfg.state_file.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    tmp = cfg.state_file.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, cfg.state_file)
 
 
-def stop_recorded(cfg: Config, state: dict) -> list[str]:
-    """Stop the server a previous run started (only that one)."""
-    done = []
-    if state.get("mode") == "docker":
-        docker_down(cfg)
-        done.append("stopped the deskapi-mcp container")
-    elif (
-        state.get("mode") == "local"
-        and isinstance(state.get("pid"), int)
-        and local_down(cfg, state["pid"])
-    ):
-        done.append(f"stopped the local server (pid {state['pid']})")
-    return done
+SERVER_KEYS = ("mode", "project", "pid", "pgid", "lstart", "port")
 
 
-def teardown(cfg: Config, names: list[str]) -> list[str]:
+def teardown(cfg: Config) -> tuple[list[str], list[str]]:
+    """Undo a previous run. Every step runs even if another fails: (done, errors)."""
     state = read_state(cfg)
-    done = []
-    for name in dict.fromkeys([*names, *([state["name"]] if state.get("name") else [])]):
-        if not NAME_RE.fullmatch(str(name)):
-            continue
-        if cfg.deskapi_dir.is_dir() and claude_remove(cfg, name):
-            done.append(
-                f"removed {name} from Claude Code (local scope, {rel(cfg.deskapi_dir, cfg.repo)})"
-            )
+    done: list[str] = []
+    errors: list[str] = []
+    keep: dict = {}
+    folder = rel(cfg.deskapi_dir, cfg.repo)
+
+    names = [n for n in dict.fromkeys([state.get("name"), cfg.name]) if n]
+    names = [n for n in names if isinstance(n, str) and NAME_RE.fullmatch(n)]
+    if not cfg.deskapi_dir.is_dir():
+        errors.append(f"DeskAPI folder {cfg.deskapi_dir} not found: Claude Code not checked.")
+        keep["name"] = state.get("name")
+    elif shutil.which("claude") is None:
+        errors.append(f"`claude` is not on PATH: {', '.join(names)} not removed from Claude Code.")
+        keep["name"] = state.get("name")
+    else:
+        for name in names:
+            status = claude_entry(cfg, name)
+            if status == "foreign":
+                if name == state.get("name"):
+                    done.append(f"left {name} in Claude Code alone (not created by dev-http)")
+                continue
+            if status == "ours":
+                try:
+                    claude_remove(cfg, name)
+                    done.append(f"removed {name} from Claude Code (local scope, {folder})")
+                except DevHttpError as exc:
+                    errors.append(str(exc))
+                    keep["name"] = name
+    for name in names:
         with contextlib.suppress(FileNotFoundError):
             cfg.headers_file(name).unlink()
-    done += stop_recorded(cfg, state)
-    done += [f"revoked {t}" for t in revoke_dev_tokens(cfg)]
-    with contextlib.suppress(FileNotFoundError):
-        cfg.state_file.unlink()
-    return done
+
+    try:
+        if state.get("mode") == "docker":
+            project = state.get("project") or DEV_PROJECT
+            docker_down(cfg, project)
+            done.append(f"stopped the {project} container")
+        elif state.get("mode") == "local":
+            if local_down(cfg, state):
+                done.append(f"stopped the local server (pid {state.get('pid')})")
+            else:
+                done.append(
+                    f"local server pid {state.get('pid')} is gone or not ours: not signalled"
+                )
+    except DevHttpError as exc:
+        errors.append(str(exc))
+        keep.update({k: state[k] for k in SERVER_KEYS if k in state})
+
+    try:
+        tokens = active_dev_tokens(cfg)
+    except DevHttpError as exc:
+        errors.append(str(exc))
+        tokens = []
+    for token_id, name in tokens:
+        try:
+            revoke(cfg, token_id=token_id)
+            done.append(f"revoked {name} ({token_id})")
+        except DevHttpError as exc:
+            errors.append(str(exc))
+
+    keep = {k: v for k, v in keep.items() if v}
+    if keep:
+        write_state(cfg, keep)
+    else:
+        with contextlib.suppress(FileNotFoundError):
+            cfg.state_file.unlink()
+    return done, errors
 
 
 # --- commands --------------------------------------------------------------------------------
 
 
+@contextlib.contextmanager
+def signals_raise() -> Iterator[None]:
+    def handler(signum, _frame):
+        raise Interrupted(signum)
+
+    old = {s: signal.signal(s, handler) for s in (signal.SIGTERM, signal.SIGHUP)}
+    try:
+        yield
+    finally:
+        for s, h in old.items():
+            signal.signal(s, h)
+
+
 def up(cfg: Config, role: str, docker: bool) -> None:
+    if not cfg.tokens_file_set:
+        check_deskapi_dir(cfg)
     email, dk = seed_token(cfg, role)
+    check_deskapi_dir(cfg)
     require_tools(docker)
     check_deskapi(cfg)
-    if not cfg.deskapi_dir.is_dir():
-        raise DevHttpError(f"DeskAPI folder not found: {cfg.deskapi_dir} (set DESKAPI_DIR).")
+    if docker and project_running(cfg, USER_PROJECT):
+        raise DevHttpError(
+            f"the `{USER_PROJECT}` compose project (`make docker-up`) is running; dev-http "
+            "uses its own project and port, so stop it first: `make docker-down`."
+        )
+    if claude_entry(cfg, cfg.name) == "foreign" and not cfg.force:
+        raise DevHttpError(
+            f"Claude Code already has a {cfg.name!r} entry in {cfg.deskapi_dir} that dev-http "
+            "did not create. Remove it (`claude mcp remove ... -s local` there), pick another "
+            "MCP_DEV_NAME, or run with FORCE=1 to replace it."
+        )
 
-    for line in teardown(cfg, [cfg.name]):  # the previous run: switch cleanly
+    done, errors = teardown(cfg)  # the previous run: switch cleanly
+    for line in done:
         say(f"dev-http: previous run: {line}")
+    if errors:
+        raise DevHttpError("could not undo the previous run:\n  " + "\n  ".join(errors))
+    if cfg.force and claude_entry(cfg, cfg.name) == "foreign":
+        claude_remove(cfg, cfg.name)
+        say(f"dev-http: FORCE=1: removed the existing {cfg.name} entry from Claude Code.")
     if port_busy(cfg.port):
         raise DevHttpError(
-            f"port {cfg.port} is in use (a deskapi-mcp started with `make docker-up` or "
-            "by hand?). Stop it (`make docker-down`) or set MCP_PORT."
+            f"port {cfg.port} is in use (a deskapi-mcp started by hand?). Stop it or set MCP_PORT."
         )
 
     undo: list[tuple[str, Callable[[], object]]] = []
     secrets_ = [dk]
+    state: dict = {"role": role}
     try:
-        token_id, token = issue_token(cfg, role, dk)
-        secrets_.append(token)
-        undo.append(("revoke the token", lambda: revoke(cfg, token_id)))
-        headers = write_headers(cfg, token)
-        undo.append(("delete the header file", lambda: headers.unlink(missing_ok=True)))
-        if docker:
-            undo.append(("stop the container", lambda: docker_down(cfg)))
-            docker_up(cfg)
-            wait_healthy(cfg)
-            state = {"mode": "docker"}
-        else:
-            pid = local_up(cfg)
-            undo.append(("stop the local server", lambda: local_down(cfg, pid)))
-            wait_healthy(cfg, pid)
-            check_log(cfg, secrets_)
-            state = {"mode": "local", "pid": pid}
-        claude_remove(cfg, cfg.name)
-        undo.append(("unregister from Claude Code", lambda: claude_remove(cfg, cfg.name)))
-        claude_add(cfg, headers)
-        write_state(
-            cfg, {**state, "name": cfg.name, "role": role, "port": cfg.port, "token_id": token_id}
-        )
+        with signals_raise():
+            token_id, token = issue_token(cfg, role, dk)
+            secrets_.append(token)
+            state["token_id"] = token_id
+            undo.append(("revoke the token", lambda: revoke(cfg, token_id=token_id)))
+            headers = write_headers(cfg, token)
+            undo.append(("delete the header file", lambda: headers.unlink(missing_ok=True)))
+            if docker:
+                state.update(mode="docker", project=DEV_PROJECT, port=cfg.port)
+                write_state(cfg, state)
+                undo.append(("stop the container", lambda: docker_down(cfg)))
+                docker_up(cfg)
+                wait_healthy(cfg)
+                check_text(cfg, docker_logs(cfg), secrets_, "the container log")
+            else:
+                rec = local_up(cfg)
+                state.update(mode="local", **rec)
+                write_state(cfg, state)
+                undo.append(("stop the local server", lambda: local_down(cfg, rec)))
+                wait_healthy(cfg, rec)
+                check_listener_is_ours(cfg, rec)
+                try:
+                    log = cfg.log_file.read_text(encoding="utf-8", errors="replace")
+                except FileNotFoundError:
+                    log = ""
+                try:
+                    check_text(cfg, log, secrets_, rel(cfg.log_file, cfg.repo))
+                except DevHttpError:
+                    cfg.log_file.unlink(missing_ok=True)
+                    raise
+            claude_remove(cfg, cfg.name)
+            undo.append(("unregister from Claude Code", lambda: claude_remove(cfg, cfg.name)))
+            claude_add(cfg, headers)
+            state["name"] = cfg.name
+            write_state(cfg, state)
     except BaseException as exc:
-        for what, step in reversed(undo):
-            try:
-                step()
-            except Exception:  # noqa: BLE001 - keep rolling back
-                say(f"dev-http: rollback: could not {what}; run `make dev-http-down`.")
+        for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(s, signal.SIG_IGN)  # let the rollback finish
+        try:
+            failed = []
+            for what, step in reversed(undo):
+                try:
+                    step()
+                except Exception:  # noqa: BLE001 - keep rolling back
+                    failed.append(what)
+            if failed:
+                say(f"dev-http: rollback: could not {', '.join(failed)}; run `make dev-http-down`.")
+            else:
+                with contextlib.suppress(FileNotFoundError):
+                    cfg.state_file.unlink()
+        finally:
+            signal.signal(signal.SIGINT, signal.default_int_handler)
+            for s in (signal.SIGTERM, signal.SIGHUP):
+                signal.signal(s, signal.SIG_DFL)
         if isinstance(exc, DevHttpError):
             raise DevHttpError(f"{exc} Rolled back.") from None
         raise
 
     mode = (
-        "Docker (compose service deskapi-mcp)"
+        f"Docker (compose project {DEV_PROJECT}, alias {DEV_ALIAS})"
         if docker
         else f"local process (pid {state.get('pid')}, log {rel(cfg.log_file, cfg.repo)})"
     )
+    folder = rel(cfg.deskapi_dir, cfg.repo)
     say(
         "\n".join(
             [
@@ -576,25 +849,30 @@ def up(cfg: Config, role: str, docker: bool) -> None:
                 f"  role:         {role} (seed user {email}, MCP token dev-{role} {token_id})",
                 f"  server:       {mode}",
                 f"  URL:          {cfg.url}",
-                f"  Claude Code:  {cfg.name}, local scope in {rel(cfg.deskapi_dir, cfg.repo)}; "
-                f"the bearer comes from {rel(headers, cfg.repo)} (0600) via headersHelper",
+                f"  Claude Code:  {cfg.name}, local scope in {folder}; the bearer comes from "
+                f"{rel(headers, cfg.repo)} (0600) via headersHelper",
                 "Next:",
-                f"  - open a new chat in {rel(cfg.deskapi_dir, cfg.repo)} (`claude`); /mcp shows "
-                f"{cfg.name} with {cfg.url}",
+                f"  - open a new chat in {folder} (`claude`); /mcp shows {cfg.name} with {cfg.url}",
                 "  - make dev-http-down to clean up",
             ]
         )
     )
 
 
-def down(cfg: Config) -> None:
-    if not cfg.deskapi_dir.is_dir():
-        say(f"dev-http: DeskAPI folder {cfg.deskapi_dir} not found: Claude Code left alone.")
-    done = teardown(cfg, [cfg.name])
-    if done:
-        say("\n".join(f"dev-http: {line}" for line in done))
-    else:
-        say("dev-http: nothing to clean up (no entry, no recorded server, no active dev token).")
+def down(cfg: Config) -> int:
+    done, errors = teardown(cfg)
+    for line in done:
+        say(f"dev-http: {line}")
+    if not done and not errors:
+        say("dev-http: nothing to clean up (no entry of ours, no recorded server, no dev token).")
+    if errors:
+        print(
+            "dev-http: some steps failed (the others ran):\n  " + "\n  ".join(errors),
+            file=sys.stderr,
+            flush=True,
+        )
+        return 1
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -609,12 +887,17 @@ def main(argv: list[str] | None = None) -> int:
         cfg = load_config()
         if args.command == "up":
             up(cfg, args.role or "support", args.docker == "1")
-        else:
-            down(cfg)
+            return 0
+        return down(cfg)
     except DevHttpError as exc:
         print(f"dev-http: {exc}", file=sys.stderr, flush=True)
         return 1
-    return 0
+    except Interrupted as exc:
+        print(f"dev-http: stopped by signal {exc.signum}; rolled back.", file=sys.stderr)
+        return 128 + exc.signum
+    except KeyboardInterrupt:
+        print("dev-http: interrupted; rolled back.", file=sys.stderr)
+        return 130
 
 
 if __name__ == "__main__":

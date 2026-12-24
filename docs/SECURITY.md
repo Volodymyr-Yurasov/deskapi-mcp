@@ -127,10 +127,21 @@ DeskAPI's 403 sits behind both:
   server rejects an unexpanded `${…}` value at startup.
 - **`make dev-http` (dev only)** issues a `dev-<role>` `mcp_` token from DeskAPI's seed
   token (sent on stdin) and registers `deskapi-http` at local scope with a `headersHelper`.
-  The token is never in process arguments and never in `~/.claude.json`. It lives only in the
-  dev registry (as a hash) and in `.local/dev-http/claude/<name>.json` (0600, git-ignored,
-  denied to Claude's file tools by the DeskAPI deny rules). `make dev-http-down` deletes that
-  file and revokes the token. A failed run rolls back the same way.
+  - The `mcp_` token is never in process arguments and never in `~/.claude.json`. It lives
+    as a hash in the dev registry and in plain text in `.local/dev-http/claude/<name>.json`.
+    That file is 0600 and git-ignored, and the DeskAPI deny rules keep it from Claude's file
+    tools.
+  - While the token is active, the dev registry (`.local/dev-http/registry/`, 0600 in a 0700
+    folder) also holds the seed `dk_` token in plain text, like any registry entry. Revoking
+    blanks it.
+  - `make dev-http-down` deletes the header file and revokes the token. A failed or
+    signalled `up` does the same.
+  - Limits: `kill -9`, a crash of the script itself, or a failing rollback step leaves the
+    token active until `make dev-http-down`. Every step of down runs even if another fails,
+    and it exits non-zero if one did.
+  - The `ask` rules in `../deskapi` name `deskapi-http` and `deskapi-http-manual`. Under a
+    custom `MCP_DEV_NAME`, the write tools are still caught by the hook (any
+    `deskapi-<suffix>`) and by `requiresUserInteraction`.
 - **Watch `amount_differs_from_confirmed`.** If a result starts with it, tell a manager.
 
 ## 5. Injection evidence

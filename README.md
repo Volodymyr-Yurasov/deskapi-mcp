@@ -137,7 +137,7 @@ of calling DeskAPI with it.
 uv run deskapi-mcp tokens add --name you@example.com --deskapi-token-file - <<<"$DESKAPI_TOKEN"
 #   checks the dk_ token with GET /me, prints a new mcp_ token once (only its sha256 is stored)
 uv run deskapi-mcp --transport http          # http://127.0.0.1:8765/mcp, GET /healthz
-claude mcp add --transport http deskapi-http http://127.0.0.1:8765/mcp \
+claude mcp add --transport http deskapi-http-manual http://127.0.0.1:8765/mcp \
   --header "Authorization: Bearer $MCP_TOKEN"   # local scope; never put it in .mcp.json
 ```
 
@@ -176,29 +176,66 @@ make dev-http-down                # unregister, stop, revoke the dev-* tokens
 
 1. Reads the role's seed `dk_` token from `../deskapi/.local/tokens.json`
    (`DESKAPI_TOKENS_FILE`). It never prints it.
-2. Revokes any active `dev-*` token, then issues `dev-<role>` with
-   `deskapi-mcp tokens add --deskapi-token-file -`. The seed goes in on stdin, and the new
-   `mcp_` token stays in memory. The dev registry is `.local/dev-http/registry/` (git-ignored,
-   0700), its own `MCP_TOKENS_DIR`.
-3. Starts the server. With `DOCKER=1` it runs the compose service with
-   `MCP_TOKENS_DIR=.local/dev-http/registry`, your `MCP_UID`/`MCP_GID` and
-   `MCP_HOST_PORT=$MCP_PORT`. With `DOCKER=0` it runs `deskapi-mcp --transport http` in the
-   background, with the pid and log in `.local/dev-http/run/`. Then it waits for
-   `http://127.0.0.1:$MCP_PORT/healthz`.
+2. Undoes the previous run (see `dev-http-down` below), then issues `dev-<role>` with
+   `deskapi-mcp tokens add --deskapi-token-file -`. The seed goes in on stdin. The new
+   `mcp_` token stays in memory, and its id is read from the `Added token tok_…` line. The
+   dev registry is `.local/dev-http/registry/` (git-ignored, 0700), its own `MCP_TOKENS_DIR`.
+3. Starts the server.
+   - With `DOCKER=1` it runs `docker-compose.dev.yml`, which is the same service extended
+     under its own project and service name, `deskapi-mcp-dev`. Docker adds the service name
+     as a DNS alias, so on DeskAPI's network the dev container is `deskapi-mcp-dev` and never
+     `deskapi-mcp`. It uses `MCP_NETWORK_ALIAS=deskapi-mcp-dev`,
+     `MCP_TOKENS_DIR=.local/dev-http/registry`,
+     your `MCP_UID`/`MCP_GID` and `MCP_HOST_PORT=$MCP_PORT`. It refuses to start while the
+     `deskapi-mcp` project of `make docker-up` is running, and never stops that project.
+   - With `DOCKER=0` it runs `deskapi-mcp --transport http` in the background, in its own
+     process group, with the pid and log in `.local/dev-http/run/`.
+   - `state.json` records what was started as soon as it starts.
+   - It waits for `http://127.0.0.1:$MCP_PORT/healthz`. In local mode it then checks with
+     `lsof` that our process group owns the listener.
+   - It scans the server's output once for token-shaped values: `server.log` in local mode,
+     `docker compose logs` after `--wait` in Docker mode. On a hit it fails and rolls back,
+     and in local mode deletes the log. A `dk_` hit tells you to rotate the seed token.
 4. Registers the server in Claude Code at local scope for the `../deskapi` folder, where
-   local-scope entries are stored per project, as `deskapi-http` (`MCP_DEV_NAME`). It removes
-   an entry of that name first. The entry is `{"type": "http", "url": ..., "headersHelper":
-   "cat <repo>/.local/dev-http/claude/deskapi-http.json"}`. That file (0600) holds
-   `{"Authorization": "Bearer mcp_..."}`, and Claude Code reads it at each connect.
+   local-scope entries are stored per project, as `deskapi-http` (`MCP_DEV_NAME`).
+   - The entry is `{"type": "http", "url": ..., "headersHelper": "cat
+     <repo>/.local/dev-http/claude/deskapi-http.json"}`.
+   - That file (0600) holds `{"Authorization": "Bearer mcp_..."}`, and Claude Code reads it
+     at each connect.
+   - If an entry of that name exists that `dev-http` did not create, it refuses. Remove that
+     entry, pick another `MCP_DEV_NAME`, or run with `FORCE=1` to replace it.
+   - `claude mcp get` does not show a `headersHelper`, so the script reads
+     `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`) to tell entries apart. It only
+     reads that file and prints nothing from it.
 5. Prints the role, URL, server name and next steps, without the token.
 
-Running it again with another role switches cleanly. A failure (DeskAPI down, no tokens
-file, unknown role, `claude`/`docker`/`uv` missing, port busy, healthz timeout, a failed
-`claude mcp add-json`) exits non-zero with a message. If it happens after the token is
-issued, the token is revoked and what was started is stopped. `make dev-http-down` is safe
-to run when nothing is running. It stops only a server that `dev-http` started. If you
-started the service with `make docker-up`, the port is busy, and `make docker-down` stops
-it.
+Running it again with another role switches cleanly. A failure exits non-zero with a
+message: DeskAPI down, no `../deskapi` folder or tokens file, unknown role,
+`claude`/`docker`/`uv` missing, port busy, healthz timeout, a foreign listener, a token in
+the log, or a failed `claude mcp add-json`. If it happens after the token is issued, the
+rollback revokes the token, deletes the header file, stops what was started and removes
+the entry. SIGINT, SIGTERM and SIGHUP roll back the same way. A rollback step that fails
+is reported, and `make dev-http-down` finishes it. `kill -9` cannot be caught: then run
+`make dev-http-down`.
+
+`make dev-http-down`:
+
+- Removes the entry, but only one whose helper is our `cat <header file>`, so an entry
+  you added by hand is left alone.
+- Stops only the server recorded in `state.json`. For a local process it signals the
+  process group only if the leader's start time and every member's command
+  (`deskapi-mcp … --port <port>` from this repo) still match, so a reused pid is never
+  signalled.
+- Revokes every active `dev-*` token and deletes the header files.
+- Runs each step even if another fails, reports the failures and exits non-zero.
+  `state.json` keeps whatever is still to do, so the next run retries it.
+
+It is safe to run when nothing is running.
+
+The guard in `../deskapi` (hook and `ask` rules) covers the write tools of `deskapi-http`
+and `deskapi-http-manual`. A custom `MCP_DEV_NAME` is not in the `ask` rules. The hook
+still covers any `deskapi-<suffix>` name, and the server's `requiresUserInteraction` flag
+forces a prompt under any name.
 
 **How the token reaches Claude Code.** Never on a command line and never in
 `~/.claude.json`. The JSON passed to `claude mcp add-json` names only the helper command.

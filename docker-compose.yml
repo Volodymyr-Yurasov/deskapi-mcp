@@ -32,7 +32,7 @@ services:
       MCP_PORT: "8765"
       MCP_TOKENS_FILE: /run/deskapi-mcp/tokens/mcp_tokens.json
       # Host header used by other containers on the network; loopback is always allowed.
-      MCP_ALLOWED_HOSTS: deskapi-mcp:8765
+      MCP_ALLOWED_HOSTS: ${MCP_NETWORK_ALIAS:-deskapi-mcp}:8765
       MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
       # Real refunds per DeskAPI user per rolling 10 min; in memory, kept while it runs.
       MCP_REFUND_RATE_LIMIT: ${MCP_REFUND_RATE_LIMIT:-5}
@@ -45,7 +45,8 @@ services:
       - "127.0.0.1:${MCP_HOST_PORT:-8765}:8765"  # local only
     networks:
       deskapi:
-        aliases: [deskapi-mcp]
+        # `make dev-http` runs a second project (deskapi-mcp-dev) with alias deskapi-mcp-dev.
+        aliases: ["${MCP_NETWORK_ALIAS:-deskapi-mcp}"]
     read_only: true
     tmpfs:
       - /tmp:size=16m,mode=1777
