@@ -39,8 +39,9 @@ and synthetic order ids only.
   `ANTHROPIC_API_KEY` was not set, so the free `count_tokens` endpoint was not used either.
 
 Re-run: `uv run python scripts/measure_tokens.py --markdown` (DeskAPI running; it writes the
-JSON and prints the table). It changes dev data: it creates 3 orders, makes 2 refunds and
-resends 1 receipt.
+JSON and prints the table). It writes to the dev database: 3 orders (A, B, C), 3 refunds (a
+partial REST refund on A, an MCP-confirmed refund of one line of B, a REST refund of B's other
+line) and 2 receipt resends (MCP on A, REST on C). The promo code is only previewed.
 
 ## Results
 

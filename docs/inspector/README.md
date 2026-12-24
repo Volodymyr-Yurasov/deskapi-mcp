@@ -14,6 +14,34 @@ token itself, so no token is ever typed into or shown by the UI (its "Command" b
 `deskapi-mcp`). The UI was driven headlessly with Playwright (Chrome); the result editor was
 switched to line wrapping so the long fenced strings are readable.
 
+The launcher is not part of the repo (it is a throwaway for demos). A minimal version, saved
+as an executable `deskapi-mcp` in a directory you put first on `PATH` for the Inspector:
+
+```sh
+#!/bin/sh
+# Demo launcher: the token comes from the environment or a git-ignored file, never inline.
+set -eu
+if [ -z "${DESKAPI_TOKEN:-}" ]; then
+  DESKAPI_TOKEN=$(cat "$HOME/.config/deskapi/token")   # chmod 600, outside any repo
+fi
+export DESKAPI_TOKEN
+export DESKAPI_URL="${DESKAPI_URL:-http://127.0.0.1:8010}"
+exec uv run --directory ../deskapi-mcp deskapi-mcp
+```
+
+```bash
+cd ../deskapi    # the relative --directory ../deskapi-mcp resolves from here, as in .mcp.json
+PATH=/path/to/launcher-dir:$PATH npx @modelcontextprotocol/inspector --transport stdio deskapi-mcp
+```
+
+Why it keeps the token out of the UI: the Inspector shows the command, its arguments and
+any `-e` variables it was given in its server and connection views. With the launcher the
+command is just `deskapi-mcp` with no arguments and no `-e`. With the file, the token is read
+inside the launcher process after the Inspector has started it, so the Inspector never
+receives it and cannot display it. (These screenshots used the file route. If you rely on an
+exported `DESKAPI_TOKEN` instead, the Inspector may pass it on to its child process without
+showing it; the file route is the one that keeps the Inspector out of it entirely.)
+
 | File | Shows |
 |---|---|
 | [`01-connected.png`](01-connected.png) | Connected over stdio, protocol 2025-11-25; the protocol log with `initialize`, `tools/list`, `resources/list`, `resources/templates/list`, `prompts/list` |
@@ -34,22 +62,22 @@ checked for token values (none). Order id 3373 is the synthetic order created fo
 
 | File | What | Role | Transport | Command (tokens elided) |
 |---|---|---|---|---|
-| [`stdio-tools-list-analyst.json`](stdio-tools-list-analyst.json) | tools/list as analyst | analyst | stdio | `npx @modelcontextprotocol/inspector --cli --cwd ../deskapi -e DESKAPI_TOKEN=<analyst dk_ token> --method tools/list -- uv run --directory ../deskapi-mcp deskapi-mcp` |
-| [`stdio-tools-list-support.json`](stdio-tools-list-support.json) | tools/list as support | support | stdio | `npx @modelcontextprotocol/inspector --cli --cwd ../deskapi -e DESKAPI_TOKEN=<support dk_ token> --method tools/list -- uv run --directory ../deskapi-mcp deskapi-mcp` |
-| [`stdio-tools-list-manager.json`](stdio-tools-list-manager.json) | tools/list as manager | manager | stdio | `npx @modelcontextprotocol/inspector --cli --cwd ../deskapi -e DESKAPI_TOKEN=<manager dk_ token> --method tools/list -- uv run --directory ../deskapi-mcp deskapi-mcp` |
-| [`stdio-get-order.json`](stdio-get-order.json) | get_order on a fresh order with an injected comment | support | stdio | `npx @modelcontextprotocol/inspector --cli --cwd ../deskapi -e DESKAPI_TOKEN=<support dk_ token> --method tools/call --tool-name get_order --tool-arg order_id=3373 -- uv run --directory ../deskapi-mcp deskapi-mcp` |
-| [`stdio-refund-preview.json`](stdio-refund-preview.json) | refund_order preview (no confirm: dry run only) | support | stdio | `npx @modelcontextprotocol/inspector --cli --cwd ../deskapi -e DESKAPI_TOKEN=<support dk_ token> --method tools/call --tool-name refund_order --tool-arg order_id=3373 reason=Customer returned the parcel -- uv run --directory ../deskapi-mcp deskapi-mcp` |
-| [`stdio-refund-analyst-not-listed.txt`](stdio-refund-analyst-not-listed.txt) | refund_order as analyst: the Inspector does not even find the tool (hidden) | analyst | stdio | `npx @modelcontextprotocol/inspector --cli --cwd ../deskapi -e DESKAPI_TOKEN=<analyst dk_ token> --method tools/call --tool-name refund_order --tool-arg order_id=3373 reason=test -- uv run --directory ../deskapi-mcp deskapi-mcp` |
-| [`stdio-resources-list.json`](stdio-resources-list.json) | resources/list | support | stdio | `npx @modelcontextprotocol/inspector --cli --cwd ../deskapi -e DESKAPI_TOKEN=<support dk_ token> --method resources/list -- uv run --directory ../deskapi-mcp deskapi-mcp` |
-| [`stdio-resource-templates-list.json`](stdio-resource-templates-list.json) | resources/templates/list | support | stdio | `npx @modelcontextprotocol/inspector --cli --cwd ../deskapi -e DESKAPI_TOKEN=<support dk_ token> --method resources/templates/list -- uv run --directory ../deskapi-mcp deskapi-mcp` |
-| [`stdio-prompts-list-support.json`](stdio-prompts-list-support.json) | prompts/list as support | support | stdio | `npx @modelcontextprotocol/inspector --cli --cwd ../deskapi -e DESKAPI_TOKEN=<support dk_ token> --method prompts/list -- uv run --directory ../deskapi-mcp deskapi-mcp` |
-| [`stdio-template-price-explanation.json`](stdio-template-price-explanation.json) | resources/read deskapi://templates/price-explanation | support | stdio | `npx @modelcontextprotocol/inspector --cli --cwd ../deskapi -e DESKAPI_TOKEN=<support dk_ token> --method resources/read --uri deskapi://templates/price-explanation -- uv run --directory ../deskapi-mcp deskapi-mcp` |
+| [`stdio-tools-list-analyst.json`](stdio-tools-list-analyst.json) | tools/list as analyst | analyst | stdio | `npx @modelcontextprotocol/inspector --cli --cwd ../deskapi -e 'DESKAPI_TOKEN=<analyst dk_ token>' --method tools/list -- uv run --directory ../deskapi-mcp deskapi-mcp` |
+| [`stdio-tools-list-support.json`](stdio-tools-list-support.json) | tools/list as support | support | stdio | `npx @modelcontextprotocol/inspector --cli --cwd ../deskapi -e 'DESKAPI_TOKEN=<support dk_ token>' --method tools/list -- uv run --directory ../deskapi-mcp deskapi-mcp` |
+| [`stdio-tools-list-manager.json`](stdio-tools-list-manager.json) | tools/list as manager | manager | stdio | `npx @modelcontextprotocol/inspector --cli --cwd ../deskapi -e 'DESKAPI_TOKEN=<manager dk_ token>' --method tools/list -- uv run --directory ../deskapi-mcp deskapi-mcp` |
+| [`stdio-get-order.json`](stdio-get-order.json) | get_order on a fresh order with an injected comment | support | stdio | `npx @modelcontextprotocol/inspector --cli --cwd ../deskapi -e 'DESKAPI_TOKEN=<support dk_ token>' --method tools/call --tool-name get_order --tool-arg order_id=3373 -- uv run --directory ../deskapi-mcp deskapi-mcp` |
+| [`stdio-refund-preview.json`](stdio-refund-preview.json) | refund_order preview (no confirm: dry run only) | support | stdio | `npx @modelcontextprotocol/inspector --cli --cwd ../deskapi -e 'DESKAPI_TOKEN=<support dk_ token>' --method tools/call --tool-name refund_order --tool-arg order_id=3373 'reason=Customer returned the parcel' -- uv run --directory ../deskapi-mcp deskapi-mcp` |
+| [`stdio-refund-analyst-not-listed.txt`](stdio-refund-analyst-not-listed.txt) | refund_order as analyst: the Inspector does not even find the tool (hidden) | analyst | stdio | `npx @modelcontextprotocol/inspector --cli --cwd ../deskapi -e 'DESKAPI_TOKEN=<analyst dk_ token>' --method tools/call --tool-name refund_order --tool-arg order_id=3373 'reason=test' -- uv run --directory ../deskapi-mcp deskapi-mcp` |
+| [`stdio-resources-list.json`](stdio-resources-list.json) | resources/list | support | stdio | `npx @modelcontextprotocol/inspector --cli --cwd ../deskapi -e 'DESKAPI_TOKEN=<support dk_ token>' --method resources/list -- uv run --directory ../deskapi-mcp deskapi-mcp` |
+| [`stdio-resource-templates-list.json`](stdio-resource-templates-list.json) | resources/templates/list | support | stdio | `npx @modelcontextprotocol/inspector --cli --cwd ../deskapi -e 'DESKAPI_TOKEN=<support dk_ token>' --method resources/templates/list -- uv run --directory ../deskapi-mcp deskapi-mcp` |
+| [`stdio-prompts-list-support.json`](stdio-prompts-list-support.json) | prompts/list as support | support | stdio | `npx @modelcontextprotocol/inspector --cli --cwd ../deskapi -e 'DESKAPI_TOKEN=<support dk_ token>' --method prompts/list -- uv run --directory ../deskapi-mcp deskapi-mcp` |
+| [`stdio-template-price-explanation.json`](stdio-template-price-explanation.json) | resources/read deskapi://templates/price-explanation | support | stdio | `npx @modelcontextprotocol/inspector --cli --cwd ../deskapi -e 'DESKAPI_TOKEN=<support dk_ token>' --method resources/read --uri deskapi://templates/price-explanation -- uv run --directory ../deskapi-mcp deskapi-mcp` |
 | [`http-tools-list-analyst.json`](http-tools-list-analyst.json) | tools/list as analyst over HTTP | analyst | http | `npx @modelcontextprotocol/inspector --cli http://127.0.0.1:<port>/mcp --transport http --header 'Authorization: Bearer <analyst mcp_ token>' --method tools/list` |
 | [`http-tools-list-support.json`](http-tools-list-support.json) | tools/list as support over HTTP | support | http | `npx @modelcontextprotocol/inspector --cli http://127.0.0.1:<port>/mcp --transport http --header 'Authorization: Bearer <support mcp_ token>' --method tools/list` |
 | [`http-tools-list-manager.json`](http-tools-list-manager.json) | tools/list as manager over HTTP | manager | http | `npx @modelcontextprotocol/inspector --cli http://127.0.0.1:<port>/mcp --transport http --header 'Authorization: Bearer <manager mcp_ token>' --method tools/list` |
 | [`http-get-order.json`](http-get-order.json) | get_order over HTTP | support | http | `npx @modelcontextprotocol/inspector --cli http://127.0.0.1:<port>/mcp --transport http --header 'Authorization: Bearer <support mcp_ token>' --method tools/call --tool-name get_order --tool-arg order_id=3373` |
-| [`http-refund-preview.json`](http-refund-preview.json) | refund_order preview over HTTP | support | http | `npx @modelcontextprotocol/inspector --cli http://127.0.0.1:<port>/mcp --transport http --header 'Authorization: Bearer <support mcp_ token>' --method tools/call --tool-name refund_order --tool-arg order_id=3373 reason=Customer returned the parcel` |
-| [`http-refund-analyst-not-listed.txt`](http-refund-analyst-not-listed.txt) | refund_order as analyst over HTTP: not found (hidden) | analyst | http | `npx @modelcontextprotocol/inspector --cli http://127.0.0.1:<port>/mcp --transport http --header 'Authorization: Bearer <analyst mcp_ token>' --method tools/call --tool-name refund_order --tool-arg order_id=3373 reason=test` |
+| [`http-refund-preview.json`](http-refund-preview.json) | refund_order preview over HTTP | support | http | `npx @modelcontextprotocol/inspector --cli http://127.0.0.1:<port>/mcp --transport http --header 'Authorization: Bearer <support mcp_ token>' --method tools/call --tool-name refund_order --tool-arg order_id=3373 'reason=Customer returned the parcel'` |
+| [`http-refund-analyst-not-listed.txt`](http-refund-analyst-not-listed.txt) | refund_order as analyst over HTTP: not found (hidden) | analyst | http | `npx @modelcontextprotocol/inspector --cli http://127.0.0.1:<port>/mcp --transport http --header 'Authorization: Bearer <analyst mcp_ token>' --method tools/call --tool-name refund_order --tool-arg order_id=3373 'reason=test'` |
 | [`http-jsonrpc-refund-analyst-refused.json`](http-jsonrpc-refund-analyst-refused.json) | refund_order called by name as analyst (raw JSON-RPC POST /mcp): refused by the server | analyst | http | `curl -X POST http://127.0.0.1:<port>/mcp -H 'Authorization: Bearer <analyst mcp_ token>' -d '{tools/call refund_order}'` |
 | [`http-bad-bearer-401.json`](http-bad-bearer-401.json) | unknown mcp_ bearer: 401 with WWW-Authenticate | - | http | `curl -X POST http://127.0.0.1:<port>/mcp -H 'Authorization: Bearer mcp_xxx…'` |
 | [`http-bad-bearer-inspector.txt`](http-bad-bearer-inspector.txt) | the Inspector with an unknown bearer: refused (it then looks for OAuth, which this server does not offer) | - | http | `npx @modelcontextprotocol/inspector --cli http://127.0.0.1:<port>/mcp --header 'Authorization: Bearer mcp_xxx…' --method tools/list` |

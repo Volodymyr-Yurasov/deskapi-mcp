@@ -1,7 +1,9 @@
 """Measure response sizes: what deskapi-mcp returns vs the raw DeskAPI JSON for the same data.
 
-Run by hand against a running, seeded DeskAPI (dev only: it creates orders, one MCP refund,
-one REST refund and one receipt resend, all on its own synthetic orders):
+Run by hand against a running, seeded DeskAPI. Dev only: it WRITES to the DeskAPI database,
+all on its own synthetic orders: 3 orders (A, B, C), 3 refunds (a partial REST refund on A,
+an MCP-confirmed refund of one line of B, a REST refund of B's other line) and 2 receipt
+resends (MCP on A, REST on C). The promo code is only previewed, never created:
 
     uv run python scripts/measure_tokens.py              # writes docs/response-sizes.json
     uv run python scripts/measure_tokens.py --markdown   # also prints the table

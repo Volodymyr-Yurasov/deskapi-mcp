@@ -215,6 +215,8 @@ limit with `MCP_REFUND_RATE_LIMIT=50 make docker-up`, or restart the container.
 **Response sizes:** `uv run python scripts/measure_tokens.py --markdown` measures every
 tool, resource and prompt against the raw DeskAPI JSON (see
 [`docs/response-sizes.md`](docs/response-sizes.md)).
+**Warning:** it writes to the dev DeskAPI database (3 orders, 3 refunds, 2 receipt resends
+on its own synthetic orders); never run it against a real one.
 
 ## Verify with MCP Inspector
 
