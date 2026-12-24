@@ -45,7 +45,7 @@ async def test_refund_preview_confirm_replay_and_audit(mcp, rest, make_order, tr
         result = await c.call_tool("refund_order", confirm)
         again = None if refund_limited(result) else await c.call_tool("refund_order", confirm)
     # Skipped outside the client context (inside it, anyio wraps the Skipped exception).
-    skip_if_refund_limited(result)
+    skip_if_refund_limited(result, transport)
     done = data(result)
     assert done["outcome"] == "refunded"
     assert "amount_differs_from_confirmed" not in done

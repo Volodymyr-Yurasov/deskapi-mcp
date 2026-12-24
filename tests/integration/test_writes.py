@@ -45,7 +45,7 @@ async def test_two_http_users_concurrently(http_server, users, rest, make_order)
 
     results = dict(zip(people, await asyncio.gather(*(session(r) for r in people)), strict=True))
     for _, done, _ in results.values():
-        skip_if_refund_limited(done)
+        skip_if_refund_limited(done, "http")
     for role, (me, done, tools) in results.items():
         assert me["role"] == role and me["id"] == rest.user_id(people[role])
         assert data(done)["outcome"] == "refunded"

@@ -425,22 +425,29 @@ def refund_limited(result) -> bool:
     return bool(result.is_error and REFUND_LIMIT_TEXT in result.content[0].text)
 
 
-def skip_if_refund_limited(result) -> None:
+def skip_if_refund_limited(result, transport: str) -> None:
     """The server's per-user refund limit (MCP_REFUND_RATE_LIMIT, default 5 per 10 minutes)
-    lives in memory. Only an external, long-running server (MCP_URL, e.g. the container)
-    can carry it over from earlier runs, so only there, and only without MCP_IT_REQUIRED,
-    is hitting it skipped. A server these tests start is fresh: hitting the limit there
-    is a bug (for instance a limiter that no longer counts per user) and fails."""
+    lives in memory. Only an external, long-running HTTP server (MCP_URL, e.g. the
+    container) can carry it over from earlier runs, so only there, and only without
+    MCP_IT_REQUIRED, is hitting it skipped. A stdio server is a fresh process per test and
+    the HTTP server these tests start is fresh too: hitting the limit there is a bug (for
+    instance a limiter that no longer counts per user) and fails."""
     if not refund_limited(result):
         return
     message = (
         "the server's refund rate limit was reached (MCP_REFUND_RATE_LIMIT, default 5 real "
         "refunds per DeskAPI user per 10 minutes, kept while the server runs)"
     )
-    if EXTERNAL_MCP_URL and os.environ.get("MCP_IT_REQUIRED") != "1":
+    external = transport == "http" and bool(EXTERNAL_MCP_URL)
+    if external and os.environ.get("MCP_IT_REQUIRED") != "1":
         pytest.skip(
             f"{message}. Wait, restart the server, or raise it "
             "(e.g. MCP_REFUND_RATE_LIMIT=50 make docker-up)."
         )
-    where = "an external server (MCP_URL)" if EXTERNAL_MCP_URL else "a fresh server"
+    if external:
+        where = "the external HTTP server (MCP_URL)"
+    elif transport == "stdio":
+        where = "a fresh stdio server process"
+    else:
+        where = "the HTTP server started by these tests"
     pytest.fail(f"{message} on {where}: {result.content[0].text}", pytrace=False)
