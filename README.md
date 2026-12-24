@@ -59,7 +59,9 @@ acts as the `DESKAPI_TOKEN` user.
 Each tool carries the four annotations (`readOnlyHint`, `destructiveHint`, `idempotentHint`,
 `openWorldHint`). The three write tools also carry
 `_meta["anthropic/requiresUserInteraction"] = true`, so Claude Code prompts on every call in
-every permission mode (other clients may ignore it; [`docs/SECURITY.md`](docs/SECURITY.md) §6). `items` in `refund_order` is `[{order_item_id, quantity?}]` or a bare list
+every mode (and denies it in `dontAsk` or an unattended `-p` run); no allow rule skips it.
+Other clients may ignore it ([`docs/SECURITY.md`](docs/SECURITY.md) §6).
+`items` in `refund_order` is `[{order_item_id, quantity?}]` or a bare list
 of ids; this is the task's `item_ids?`.
 
 ### Resources
